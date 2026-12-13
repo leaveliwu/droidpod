@@ -260,3 +260,7 @@ and a surprising yes would delete Stages 1–2 entirely. Do not build an
 APK solely for the spike, and do not block Stage 0 on it; run it
 opportunistically with the first fork build, record the result in
 SPIKE.md, then delete the probe code either way.
+
+## 更正（2026-12-14，用户提醒）
+
+桌面版 Pinky 已在这台 Mi 10S（Android 13）上实际跑通隐藏第二屏：2026-12-06 Pinky 认到手机、USB 调试通、第二屏可用；12-07 闲鱼巡查多次经 Pinky 手机路 list 成功。所以“虚拟屏在 MIUI/Android 13 上能不能用”已由桌面 ADB 路线实证，阶段 0 的 scrcpy 概念验证大体已过。仍未验证的只剩手机 App 自配对无线调试（wadb）这一段在 MIUI 上是否顺畅。
