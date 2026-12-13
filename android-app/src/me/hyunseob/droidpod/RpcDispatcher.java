@@ -316,6 +316,13 @@ final class RpcDispatcher {
             return openApp(p);
         }
 
+        // Spike only (virtual-display-spike branch); not an MCP tool yet.
+        // The Go side does not forward this action, so today it is reachable
+        // only from the settings screen button.
+        if ("vd_spike".equals(action)) {
+            return VirtualDisplaySpike.run(ctx);
+        }
+
         if ("open_url".equals(action)) {
             return openUrl(p);
         }

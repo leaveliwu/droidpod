@@ -756,6 +756,34 @@ public class MainActivity extends Activity {
         checksCard.addView(checksListBox);
         container.addView(checksCard, topMargin(14));
 
+        // Spike card (virtual-display-spike branch): can this app launch a
+        // third-party app onto a virtual display it created? See SPIKE.md.
+        LinearLayout spikeCard = card();
+        spikeCard.addView(text("Virtual display spike", 16, TEXT, true));
+        TextView spikeDesc = text("Creates a virtual display and tries to launch the "
+                + "calculator onto it. Nothing appears on this screen either way; "
+                + "the result is shown here and saved to vd-spike-result.json.",
+                12, TEXT_DIM, false);
+        spikeDesc.setLineSpacing(dp(2), 1f);
+        spikeCard.addView(spikeDesc, topMargin(4));
+        TextView spikeResult = text("", 12, TEXT_DIM, false);
+        spikeResult.setLineSpacing(dp(2), 1f);
+        Button spikeButton = button("Run spike", false);
+        spikeButton.setOnClickListener(v -> {
+            spikeButton.setEnabled(false);
+            spikeResult.setText("Running…");
+            new Thread(() -> {
+                org.json.JSONObject result = VirtualDisplaySpike.run(this);
+                runOnUiThread(() -> {
+                    spikeResult.setText(VirtualDisplaySpike.summarize(result));
+                    spikeButton.setEnabled(true);
+                });
+            }, "vd-spike-ui").start();
+        });
+        spikeCard.addView(spikeButton, topMargin(12));
+        spikeCard.addView(spikeResult, topMargin(10));
+        container.addView(spikeCard, topMargin(14));
+
         // 4) Version & security footer
         TextView footer = text("DroidPod v" + appVersionName() + " · OAuth 2.0 (PKCE S256) · Standalone tsnet",
                 12, HINT, false);
