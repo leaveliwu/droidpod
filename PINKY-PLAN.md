@@ -1,0 +1,262 @@
+# Porting Pinky's hidden second screen to DroidPod
+
+Question: Pinky (DIYgod/pinky, Apache-2.0) can run Android tasks on a hidden
+virtual display while the person keeps using the phone. How does it work, and
+what would it take to add the same to this DroidPod fork?
+
+One-sentence answer: Pinky pairs with the phone's own Wireless debugging to
+obtain a shell-user process, runs the scrcpy server from it to create a
+trusted virtual display and start apps there, and reads/taps that display
+through its accessibility service by display id — it does not, and cannot,
+do this as an ordinary app.
+
+Note: this deviates from upstream DroidPod's stated goal ("No PC / No Cloud
+Relay / No Root / No Shizuku", AGENTS.md). The fork accepts a one-time
+Wireless-debugging pairing and a shell-privilege helper as the price of a
+background display. That is a product decision for the fork owner, recorded
+here so it is not made by accident.
+
+## How Pinky does it (verified from source, 2026-12-13 clone)
+
+Sources: `docs/notes/android-wadb.md`, `docs/notes/android-virtual-display.md`,
+`internal/driver/android/wadb/`, `internal/driver/android/local/background.go`,
+`internal/driver/android/scrcpy/` in the Pinky tree.
+
+1. **Why shell privilege is required.** An ordinary app can create a virtual
+   display, but Android refuses to start other apps' activities on it
+   (`ActivityTaskSupervisor.isCallerAllowedToLaunchOnDisplay`: an untrusted
+   display requires `allowEmbedded` activities plus `ACTIVITY_EMBEDDING`,
+   signature|privileged; `VIRTUAL_DISPLAY_FLAG_TRUSTED` requires the
+   signature permission `ADD_TRUSTED_DISPLAY`), and accessibility services
+   cannot see private displays at all. Pinky probed this on an Android 16
+   emulator (tests T1–T9, C1 in android-virtual-display.md): every ordinary
+   -app launch was refused with `SecurityException`; the shell user, which
+   holds `INTERNAL_SYSTEM_WINDOW` / `ACTIVITY_EMBEDDING` /
+   `ADD_TRUSTED_DISPLAY`, launched Settings onto the same display fine.
+2. **Self-pairing Wireless debugging.** `internal/driver/android/wadb`
+   (~1,600 lines of Go plus tests) is an adb client that pairs with the
+   phone's own adbd: TLS 1.3 + SPAKE2 over edwards25519 pairing-code
+   exchange, PeerInfo under HKDF/AES-GCM, then the adb transport over TLS
+   (CNXN/STLS/CNXN, OPEN/OKAY/WRTE/CLSE streams). The RSA key is kept in the
+   app's private files at 0600. `wadb/manager.go` holds the on/off, paired
+   and port state; the connect port is found via DNS-SD
+   (`_adb-tls-connect._tcp`, `_adb-tls-pairing._tcp` for pairing) and a
+   record is accepted only if its host is one of the phone's own addresses
+   and adbd answers on loopback. Pairing code entry is via a notification
+   reply box so the person never leaves the pairing dialog.
+3. **scrcpy server as shell.** The scrcpy server jar (v5.0.1, 734 KB,
+   embedded in the Go binary) is pushed once to `/data/local/tmp` under a
+   content-named path, hard-linked per run (the server deletes its own jar
+   on start), and launched with
+   `CLASSPATH=<jar> app_process / com.genymobile.scrcpy.Server …` with
+   `new_display=<w>x<h>/<dpi>`, `vd_system_decorations=false`,
+   `display_ime_policy=local` (IME stays on the background display, off the
+   person's screen), `keep_active=true`. Max size 1280, 30 fps, 4 Mbps in
+   Pinky's on-phone mode. The display takes the main display's size/dpi so
+   apps lay out normally.
+4. **Reading and touching by display id.** Reads, taps and SetText go
+   through the accessibility service addressed by display id
+   (`getWindowsOnAllDisplays`, node `performAction`,
+   `GestureDescription.setDisplayId`, `takeScreenshot(displayId)` — all
+   API 30+, usable here because the scrcpy display is public and trusted).
+   Injected input through scrcpy is used only for keys the accessibility
+   service has no action for, because some phones (Xiaomi HyperOS, Pinky
+   issue #48) drop injected input on background displays.
+5. **Video back to the person.** The scrcpy session's H.264 stream is shown
+   in a small floating window (MediaCodec into a SurfaceView) with
+   take-over / hand-back / stop. This is a watch-and-intervene affordance,
+   not needed for the agent loop itself.
+6. **Launch grace.** Right after an app starts on the new display,
+   accessibility may not track the display yet; Pinky treats such reads as
+   an empty display for 10 s, nudging with a no-op key and a second start
+   (`launchGrace` in background.go). Without this the task falls back to
+   the main screen permanently.
+
+### What Pinky has and has not verified
+
+- Verified end to end only on an **Android 16 (API 36) emulator**: pairing,
+  connect, display open with Settings in 1.3 s, observe/tap/Back on the
+  background display while the launcher stayed in front, H.264 at ~40
+  packets/s, take-over/hand-back/stop, wireless-debugging off/on recovery.
+- **Android 13–15 not run**, although the design floor is 13 (scrcpy
+  `new_display` + per-display accessibility reads); Android 14 additionally
+  gives a display its own focus. Our target (Mi 10S, Android 13 / API 33,
+  MIUI) is exactly the untested floor.
+- **No real phone tested** for this feature. Known vendor risk: HyperOS
+  drops injected input on background displays (accessibility taps are the
+  workaround; take-over touches through scrcpy may not work). Vendors add
+  secondary-display restrictions; none was tried.
+- Wireless debugging needs Wi-Fi, turns off on reboot and some network
+  changes, and its port changes each time. Pinky deliberately does **not**
+  grant itself `WRITE_SECURE_SETTINGS` to re-enable it (Mika presumably
+  does); after a reboot the person turns it back on, tasks fall back to
+  the main screen meanwhile. A helper already running survives until
+  reboot.
+- Android 17 stops a background display with the screen off (phone must
+  stay awake, screen dark); some apps refuse secondary displays and fall
+  back to the main one.
+
+## Fit with DroidPod's architecture
+
+DroidPod today: Java Android app (`android-app/`, accessibility service in
+`PhoneAccessibilityService.java`, RPC in `RpcDispatcher.java`) plus a Go
+binary (`tsfunnel/`, module `github.com/HyunSeob/droidpod/tsfunnel`, Go
+1.27.4) shipped as `libtsfunnel.so`, talking over a sealed loopback link.
+Pinky's relevant code is Go (module `github.com/DIYgod/pinky`, Go 1.27.3),
+so the wadb client, adb transport and scrcpy session management can move
+into the Go side with little translation; the Java side needs the
+display-aware accessibility work and the setup UI.
+
+Current DroidPod accessibility code is main-display only:
+`getWindows()` (line ~416), `getRootInActiveWindow()` (~429),
+`dispatchGesture` without a display id (~1249),
+`takeScreenshot(Display.DEFAULT_DISPLAY, …)` (~1332). All four have
+display-id variants at API 30+, and the target device is API 33.
+
+### New modules needed
+
+Go side (`tsfunnel/`):
+
+1. `wadb` package — pairing (SPAKE2/TLS), adb transport, key storage,
+   manager state machine. Port from Pinky `internal/driver/android/wadb`
+   plus the parts of `internal/driver/android/adb` it depends on
+   (`Client.Direct`, push, shell, forward). Pinky's adb package also
+   contains desktop/server-protocol code DroidPod does not need; take the
+   direct-connection subset only.
+2. `scrcpy` package — jar embed/push/hard-link, server launch arguments
+   (`new_display`, `display_ime_policy=local`, …), session/video/control
+   sockets, display-id reporting. Port from Pinky
+   `internal/driver/android/scrcpy`, minus desktop-only options.
+3. Background-display manager — open/close display, start app on it,
+   launch-grace handling, fallback to main display, status reporting into
+   the existing MCP tool surface (e.g. `phone_status` gains
+   `background_display` state; `phone_open_app` gains a display target).
+   Modelled on Pinky `internal/driver/android/local/background.go`
+   (~600 lines) but re-shaped to DroidPod's RPC, not copied wholesale.
+
+Java side (`android-app/`):
+
+4. Display-aware accessibility: `getWindowsOnAllDisplays()` filtered by
+   display id, tree capture per display, `GestureDescription.setDisplayId`,
+   `takeScreenshot(displayId)`, SetText/IME handling on the background
+   display. Must keep the Sensitive App Guard invariants (AGENTS.md):
+   every new read/input path goes through `guardScreen`/`guardPixels`,
+   and DroidPod's own UI stays protected. Node ids must not collide
+   across displays.
+5. Setup UI: a "Background screen" settings card — consent explanation
+   (what shell privilege means), links to Developer options / Wireless
+   debugging, pairing-code entry (notification reply box as Pinky does,
+   plus an in-app field), status line (off / unpaired / wireless debugging
+   off / ready / connected), forget-pairing. NSD discovery of
+   `_adb-tls-connect._tcp` / `_adb-tls-pairing._tcp` with the same
+   own-address + loopback-answer checks Pinky uses.
+6. Optional, later: floating preview window (MediaCodec + overlay) with
+   take-over/hand-back. Not required for agent operation; skip in v1.
+
+### Reuse and licensing
+
+- Pinky is Apache-2.0. Reusing its Go code in this MIT-licensed fork is
+  permitted, with obligations: keep the Apache-2.0 license text for the
+  copied parts, preserve copyright/attribution notices in copied files,
+  mark changed files, and include a NOTICE file crediting Pinky
+  (DIYgod/pinky) if/when binaries are distributed. Practical approach:
+  copied packages live in clearly named directories
+  (`tsfunnel/third_party/pinky-wadb/` etc.) with their original headers
+  plus a `NOTICE` at repo root; do not relicense Pinky code as MIT.
+- The scrcpy server jar is Genymobile's, Apache-2.0, with its own LICENSE
+  beside it in Pinky's tree (`scrcpy/server/LICENSE`); keep that file with
+  the jar and credit scrcpy in NOTICE.
+- Mika's flow was Pinky's model; no Mika code is involved. Nothing here
+  uses Shizuku.
+
+## Staged plan and verification
+
+Effort assumes one developer (agent) working in focused sessions; ranges
+are honest uncertainty, dominated by MIUI/Android-13 unknowns.
+
+- **Stage 0 — decide and de-risk on the real phone (0.5 day).** Before
+  writing port code: on the Mi 10S, from a computer, pair Wireless
+  debugging once and run scrcpy `--new-display` against it; start the
+  calculator and a target app (e.g. Xianyu) on the virtual display and
+  confirm they stay there, the IME stays off the main screen, and the
+  display survives screen-off/lock behaviour we need. This tests the
+  exact untested floor (Android 13 + MIUI) with zero fork code. If apps
+  refuse the display or MIUI kills it, stop here — the port cannot fix
+  that.
+- **Stage 1 — wadb pairing + shell in tsfunnel (2–4 days).** Port wadb/adb
+  subset, key storage, manager; Java setup card with pairing flow and NSD
+  port discovery. Verify: pair from the phone alone, run `id` as shell,
+  survive wireless-debugging off/on (new port rediscovered), reboot
+  behaviour documented (feature off until re-enabled), forget-pairing
+  deletes the key. Unit tests ported from Pinky's wadb tests.
+- **Stage 2 — scrcpy background display lifecycle (2–3 days).** Jar push,
+  server launch with `new_display`, display-id handshake, start-app,
+  close/cleanup, crash recovery. Verify: calculator opens on the hidden
+  display while the main screen is untouched; repeated open/close leaves
+  no orphan servers or jars; video stream is received (even if only
+  discarded/logged in v1).
+- **Stage 3 — display-aware accessibility + MCP surface (3–5 days).**
+  Tree/click/type/scroll/screenshot addressed by display id, launch grace,
+  Sensitive App Guard on the new paths, `phone_status` reporting, tool
+  argument for display selection with main-display default. Verify: full
+  calculator sequence (123×456=56088) on the background display via MCP
+  batch while the person uses the main screen; guard still blanks
+  protected apps on both displays; fallback to main display when wireless
+  debugging is off is explicit in status, never silent.
+- **Stage 4 — hardening (2–4 days, spread out).** Overnight survival,
+  MIUI background-kill behaviour, port-change and Wi-Fi-change recovery,
+  screen-off policy, battery cost of NSD discovery, error messages a
+  person can act on. Verify: overnight run, reboot drill, Wi-Fi switch
+  drill.
+- **Stage 5 (optional) — floating preview + take-over (3–5 days).**
+  Only if watching/intervening on the phone itself is wanted; the MCP
+  client already gets trees and screenshots.
+
+Total to a usable background display: roughly 2–3 weeks of focused work,
+with Stage 0 able to kill the project in half a day.
+
+## Risks
+
+- **Android 13 + MIUI is Pinky's untested floor.** Everything above is
+  proven on an Android 16 emulator only. MIUI may restrict wireless
+  debugging pairing, secondary displays, background start, or kill the
+  helper; HyperOS already drops injected input on background displays
+  (mitigated by accessibility taps). Stage 0 exists for this.
+- **Wireless debugging lifecycle.** Off after reboot and some network
+  changes; port rotates; needs Wi-Fi. Without `WRITE_SECURE_SETTINGS`
+  self-grant (a deliberate Pinky choice we should keep unless the owner
+  decides otherwise), a person must re-enable it after each reboot.
+  Fallback to main display must be visible, not silent.
+- **Shell privilege is broad.** A shell-user helper can install apps, read
+  logs and grant permissions — far beyond the accessibility service.
+  DroidPod's security invariants (OAuth-only `/mcp`, sealed loopback,
+  Revoke All) must be extended: turning the feature off and Revoke All
+  must kill the helper and close the adb connection; the pairing key is a
+  credential and gets the same treatment as tokens (private storage,
+  never logged, deleted on forget). The consent screen must say this
+  plainly.
+- **Signing / reinstall.** A fork APK signed with a different key cannot
+  update the installed DroidPod in place; uninstall/reinstall loses
+  pairing, Tailscale node identity and settings, requiring re-pairing.
+  Decide the fork's signing key once, early, and keep it.
+- **Upstream drift.** This feature contradicts upstream's no-Shizuku/no-PC
+  goal; expect to maintain it as a fork-only divergence and rebase
+  carefully. Pinky is also moving; copied code should record the source
+  commit.
+- **Apps refusing secondary displays** fall back to the main screen; the
+  tool surface must report which display an app actually landed on.
+
+## Should the VirtualDisplaySpike still run?
+
+Yes, but demote it: it is now a 10-minute confirmation, not a gate.
+
+The spike asks whether an ordinary app can put third-party apps on its own
+virtual display on this Mi 10S. Pinky's emulator probe (T1–T9) plus the
+AOSP launch rule already answer that for stock Android: no. The only
+remaining unknown is whether MIUI/Android 13 deviates — vendors add
+restrictions rather than exceptions, so a "yes" would be surprising, but
+it is cheap to check once the fork APK is being built for Stage 1 anyway,
+and a surprising yes would delete Stages 1–2 entirely. Do not build an
+APK solely for the spike, and do not block Stage 0 on it; run it
+opportunistically with the first fork build, record the result in
+SPIKE.md, then delete the probe code either way.
