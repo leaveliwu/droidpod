@@ -575,36 +575,6 @@ func (s *bgSession) videoSince(sinceSeq int64) (int64, int, int, []bgVideoPacket
 	return s.seq, s.videoW, s.videoH, out
 }
 
-// injectTouch sends one touch event to the background display through
-// scrcpy (take-over from the floating window). x/y are in video-frame
-// coordinates. MIUI may drop injected input on background displays;
-// the caller cannot tell from here, so the UI says so.
-func (s *bgSession) injectTouch(action int, x, y int) error {
-	s.mu.Lock()
-	w, h := s.videoW, s.videoH
-	s.mu.Unlock()
-	if w <= 0 || h <= 0 {
-		return errors.New("background display video size unknown yet")
-	}
-	b := make([]byte, 32)
-	b[0] = 2 // TypeInjectTouchEvent
-	b[1] = byte(action)
-	pointer := int64(-2) // generic finger
-	binary.BigEndian.PutUint64(b[2:], uint64(pointer))
-	binary.BigEndian.PutUint32(b[10:], uint32(int32(x)))
-	binary.BigEndian.PutUint32(b[14:], uint32(int32(y)))
-	binary.BigEndian.PutUint16(b[18:], uint16(w))
-	binary.BigEndian.PutUint16(b[20:], uint16(h))
-	pressure := uint16(0xffff)
-	if action == 1 { // up
-		pressure = 0
-	}
-	binary.BigEndian.PutUint16(b[22:], pressure)
-	_ = s.control.SetWriteDeadline(time.Now().Add(5 * time.Second))
-	_, err := s.control.Write(b)
-	return err
-}
-
 // resetVideo asks the server for a fresh config + key frame, so a
 // preview that just expanded can start decoding at once.
 func (s *bgSession) resetVideo() error {
@@ -722,16 +692,6 @@ func (b *bgDisplay) videoSince(sinceSeq int64) (int64, int, int, []bgVideoPacket
 	}
 	seq, w, h, pkts := s.videoSince(sinceSeq)
 	return seq, w, h, pkts, true
-}
-
-func (b *bgDisplay) injectTouch(action, x, y int) error {
-	b.mu.Lock()
-	s := b.sess
-	b.mu.Unlock()
-	if s == nil {
-		return errors.New("background display is not running")
-	}
-	return s.injectTouch(action, x, y)
 }
 
 func (b *bgDisplay) resetVideo() error {

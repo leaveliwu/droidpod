@@ -1164,7 +1164,7 @@ public class MainActivity extends Activity {
         LinearLayout bubbleRow = new LinearLayout(this);
         bubbleRow.setOrientation(LinearLayout.HORIZONTAL);
         bubbleRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView bubbleLabel = text("后台悬浮球（点开看画面/接管）", 13, TEXT, true);
+        TextView bubbleLabel = text("后台悬浮球（点开看画面/发消息）", 13, TEXT, true);
         bubbleRow.addView(bubbleLabel, new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         Switch bubbleSwitch = new Switch(this);

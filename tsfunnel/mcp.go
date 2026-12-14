@@ -83,6 +83,11 @@ func (a *App) handleRPC(ctx context.Context, msg map[string]any) map[string]any 
 	case "ping":
 		return map[string]any{"jsonrpc": "2.0", "id": id, "result": map[string]any{}}
 	case "initialize":
+		if ci, ok := params["clientInfo"].(map[string]any); ok {
+			name, _ := ci["name"].(string)
+			version, _ := ci["version"].(string)
+			a.clients.record(name, version)
+		}
 		proto, _ := params["protocolVersion"].(string)
 		if proto == "" {
 			proto = "2025-03-26"

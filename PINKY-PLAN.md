@@ -607,3 +607,38 @@ events.jsonl, existing hook wakes the chat (ack clears the badge).
 Go tests cover wait/timeout/cursor/filter/gap/log-only vs webhook.
 Awaiting on-device check: install, send a capsule message, chat
 should receive it within seconds.
+
+## Floating card round 2 + back-to-conversation (2026-12-14)
+
+User: take-over is useless, remove it; redo the card closer to Mika;
+add Mika's back-to-conversation with a choice of agent, since
+several personal-agent products may connect (Muse, 小豆, Cue,
+Today AI, OpenAI dots, Grok Bot).
+
+- Take-over removed entirely: button, mode, preview touch listener,
+  overlay sendTouch, control op bg_touch, tsfunnel injectTouch.
+  Preview is view-only. (bg_takeover_needed event stays; that is
+  the login/captcha alert, a different thing.)
+- Card re-laid out in Mika order: title row (state dot + app/state
+  14.5sp semibold, run-time sub 12sp right), mini preview 104dp
+  with Mika-style "后台屏" label chip beside the step list (no box;
+  done steps ink2, current step ink + bold, 13sp), full-width
+  one-line input (42dp, radius 14, ink-5% fill, accent border on
+  focus, circular 34dp accent send key with up arrow), bottom row
+  回到对话 / 收起 / 关闭后台屏.
+- Back-to-conversation: tsfunnel records MCP initialize clientInfo
+  names + last-seen (clients.go, in-memory, cap 16); control op
+  "clients" serves the list to the card. One client jumps straight,
+  several show a chooser sheet with product names, none says so.
+- AgentPresets.java is the preset table (product, clientInfo
+  keywords, verified packages, sources in comments): Muse
+  com.facebook.aura (observed on the Mi 10S), 小豆
+  com.larus.doubaom, Cue ai.manus.agents, Today AI
+  ai.today.android.app.cn / ai.today.android.app, OpenAI dots ->
+  ChatGPT com.openai.chatgpt, Grok Bot -> ai.x.grok. Packages
+  checked against store/APK-index listings 2026-12-14; unrecognized
+  clients fall back to installed-app label matching, failures are
+  reported on the card, never faked.
+- go vet + go test ./... pass; APK built. Awaiting on-device check:
+  card proportions, steps hierarchy, 回到对话 with Muse connected
+  (should jump to the Muse app), chooser with a second client.

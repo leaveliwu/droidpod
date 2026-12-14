@@ -28,7 +28,6 @@ import android.widget.ScrollView;
 import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
-import android.widget.Toast;
 import java.nio.ByteBuffer;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -39,11 +38,12 @@ import org.json.JSONObject;
  * ~104dp; ours is a preview-only window so it stays smaller than
  * Mika's 322dp card): while the background
  * display works, a small capsule floats over the main screen saying so;
- * tapping it expands a live preview window decoding the scrcpy H.264
- * stream (polled in packets over the sealed control link), with
- * collapse, close-background-display, and tap-to-take-over touch
- * injection. MIUI may drop injected input on background displays; the
- * window says so instead of pretending.
+ * tapping it expands a Mika-style task card: title row (app + state),
+ * mini live preview decoding the scrcpy H.264 stream (polled in
+ * packets over the sealed control link) beside the step list, and a
+ * one-line message input at the bottom. The preview is view-only;
+ * there is no take-over (removed 2026-12-14, the person found it
+ * useless and mis-tap prone).
  *
  * The overlay is excluded from accessibility (importantForAccessibility
  * = NO_HIDE_DESCENDANTS) so agents never read or tap it, and it only
@@ -64,10 +64,10 @@ final class OverlayBubble {
     private static TextView stepsText;
     private static ScrollView stepsScroll;
     private static String lastSteps = "";
-    private static boolean takeover;
-    private static Button takeoverButton;
-    private static TextView takeoverHint;
     private static View expanded;
+    private static FrameLayout expandedRoot;
+    private static LinearLayout expandedBox;
+    private static View agentChooser;
     private static TextView expandedStatus;
     private static TextView expandedDetail;
     private static EditText messageInput;
@@ -81,7 +81,6 @@ final class OverlayBubble {
     private static boolean running;
     private static long runningSinceMs;
     private static String draft = "";
-    private static boolean touchWarned;
 
     private OverlayBubble() {
     }
@@ -138,7 +137,6 @@ final class OverlayBubble {
         StringBuilder sb = new StringBuilder();
         if (runningSinceMs > 0) {
             long sec = Math.max(0, (System.currentTimeMillis() - runningSinceMs) / 1000);
-            if (sb.length() > 0) sb.append("\n");
             sb.append("已运行 ").append(sec >= 3600
                     ? (sec / 3600) + " 小时 " + (sec % 3600 / 60) + " 分"
                     : sec >= 60 ? (sec / 60) + " 分 " + (sec % 60) + " 秒"
@@ -146,8 +144,8 @@ final class OverlayBubble {
         }
         int unread = app == null ? 0 : UserMessages.unreadCount(app);
         if (unread > 0) {
-            if (sb.length() > 0) sb.append("\n");
-            sb.append("有 ").append(unread).append(" 条消息等 agent 读取");
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(unread).append(" 条待读");
         }
         return sb.toString();
     }
@@ -237,7 +235,6 @@ final class OverlayBubble {
     private static final int ACCENT = 0xFF3D97FF;
     private static final int OK = 0xFF3CCF7A;
     private static final int WARN = 0xFFFFB340;
-    private static final int WARN_SOLID = 0xFFFF9F0A;
 
     private static GradientDrawable glass(int radiusDp) {
         GradientDrawable g = rounded(SURFACE, radiusDp);
@@ -448,127 +445,130 @@ final class OverlayBubble {
     /**
      * Mika task-card layout: card 322dp wide (at most screen-24dp),
      * height at most 58% of screen, radius 22dp, padding 12dp.
-     * Left column: mini preview (~104dp, view-only until take-over).
-     * Right column: status, step list (latest at bottom), input row.
+     * Sections top to bottom, Mika order: title row (state dot +
+     * app/state title 14.5sp semibold, run-time sub 12sp), then mini
+     * preview (~104dp, view-only, "后台屏" label chip bottom-left like
+     * Mika MiniScreen) beside the step list, then the one-line input
+     * row (42dp, radius 14, circular send key), then collapse /
+     * close-background-display buttons.
      */
     private static void showExpanded() {
         try {
             if (wm == null) wm = (WindowManager) app.getSystemService(Context.WINDOW_SERVICE);
-            takeover = false;
             android.util.DisplayMetrics dm = app.getResources().getDisplayMetrics();
             int cardW = Math.min(dp(322), dm.widthPixels - dp(24));
-            int cardH = Math.min(dp(360), (int) (dm.heightPixels * 0.58f));
+            int cardH = Math.min(dp(380), (int) (dm.heightPixels * 0.58f));
 
             LinearLayout box = new LinearLayout(app);
-            box.setOrientation(LinearLayout.HORIZONTAL);
+            box.setOrientation(LinearLayout.VERTICAL);
             box.setBackground(glass(22));
             roundOutline(box, 22, 8);
             box.setPadding(dp(12), dp(12), dp(12), dp(12));
             box.setClickable(true); // inside taps never reach the scrim
             excludeFromAccessibility(box);
 
-            // Left: preview, view-only by default. Mika ScreenShape:
-            // radius 14, 1dp glassEdge border, black behind the picture.
-            LinearLayout left = new LinearLayout(app);
-            left.setOrientation(LinearLayout.VERTICAL);
+            // Title row: state dot + title, run time on the right.
+            LinearLayout titleRow = new LinearLayout(app);
+            titleRow.setOrientation(LinearLayout.HORIZONTAL);
+            titleRow.setGravity(Gravity.CENTER_VERTICAL);
+            TextView dot = new TextView(app);
+            dot.setText("●");
+            dot.setTextSize(9);
+            dot.setTextColor(recovering ? WARN : OK);
+            titleRow.addView(dot);
+            expandedStatus = new TextView(app);
+            expandedStatus.setTextColor(INK);
+            expandedStatus.setTextSize(14.5f);
+            expandedStatus.setTypeface(android.graphics.Typeface.create(
+                    "sans-serif-medium", android.graphics.Typeface.NORMAL));
+            expandedStatus.setSingleLine(true);
+            expandedStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+            titleLp.leftMargin = dp(6);
+            titleRow.addView(expandedStatus, titleLp);
+            expandedDetail = new TextView(app);
+            expandedDetail.setTextColor(INK3);
+            expandedDetail.setTextSize(12);
+            expandedDetail.setGravity(Gravity.END);
+            titleRow.addView(expandedDetail);
+            box.addView(titleRow);
+
+            // Middle: preview beside steps.
+            LinearLayout middle = new LinearLayout(app);
+            middle.setOrientation(LinearLayout.HORIZONTAL);
+            middle.setPadding(0, dp(10), 0, 0);
+
             surface = new SurfaceView(app);
             int pw = dp(104);
             int ph = videoW > 0 && videoH > 0 ? pw * videoH / videoW : pw * 2;
-            ph = Math.min(ph, cardH - dp(96));
-            surface.setOnTouchListener((v, ev) -> {
-                if (takeover) sendTouch(ev, v.getWidth(), v.getHeight());
-                return true;
-            });
+            ph = Math.min(ph, cardH - dp(168));
             FrameLayout previewFrame = new FrameLayout(app);
             previewFrame.setBackground(chip(Color.BLACK, GLASS_EDGE, 14));
             roundOutline(previewFrame, 14, 0);
             previewFrame.addView(surface, new FrameLayout.LayoutParams(
                     FrameLayout.LayoutParams.MATCH_PARENT,
                     FrameLayout.LayoutParams.MATCH_PARENT));
-            left.addView(previewFrame, new LinearLayout.LayoutParams(pw, ph));
-            takeoverHint = new TextView(app);
-            takeoverHint.setText("仅查看");
-            takeoverHint.setTextColor(INK3);
-            takeoverHint.setTextSize(10);
-            takeoverHint.setGravity(Gravity.CENTER);
-            takeoverHint.setPadding(0, dp(4), 0, dp(4));
-            left.addView(takeoverHint);
-            takeoverButton = smallButton("接管");
-            takeoverButton.setOnClickListener(v -> {
-                takeover = !takeover;
-                takeoverButton.setText(takeover ? "交还" : "接管");
-                takeoverButton.setTextColor(takeover ? WARN : INK);
-                takeoverButton.setBackground(takeover
-                        ? chip(0x29FF9F0A, 0x80FF9F0A, 16)
-                        : chip(FILL, GLASS_EDGE, 16));
-                takeoverHint.setText(takeover
-                        ? "接管中，点画面操作\n（MIUI 可能丢弃注入）" : "仅查看");
-                takeoverHint.setTextColor(takeover ? WARN : INK3);
-            });
-            left.addView(takeoverButton,
-                    new LinearLayout.LayoutParams(pw, dp(32)));
-            box.addView(left, new LinearLayout.LayoutParams(pw,
-                    LinearLayout.LayoutParams.MATCH_PARENT));
+            // Mika MiniScreen label chip, bottom-left over the picture.
+            TextView screenLabel = new TextView(app);
+            screenLabel.setText("后台屏");
+            screenLabel.setTextColor(Color.WHITE);
+            screenLabel.setTextSize(10);
+            screenLabel.setBackground(chip(0x8C000000, 0, 6));
+            screenLabel.setPadding(dp(6), dp(1), dp(6), dp(1));
+            FrameLayout.LayoutParams labelLp = new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                    Gravity.BOTTOM | Gravity.START);
+            labelLp.leftMargin = dp(6);
+            labelLp.bottomMargin = dp(6);
+            previewFrame.addView(screenLabel, labelLp);
+            middle.addView(previewFrame, new LinearLayout.LayoutParams(pw, ph));
 
-            // Right: status + steps + input, side by side with preview.
-            LinearLayout right = new LinearLayout(app);
-            right.setOrientation(LinearLayout.VERTICAL);
-            LinearLayout.LayoutParams rightLp = new LinearLayout.LayoutParams(
-                    0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
-            rightLp.leftMargin = dp(12);
-
-            expandedStatus = new TextView(app);
-            expandedStatus.setTextColor(INK);
-            expandedStatus.setTextSize(13);
-            expandedStatus.setTypeface(android.graphics.Typeface.create(
-                    "sans-serif-medium", android.graphics.Typeface.NORMAL));
-            expandedStatus.setSingleLine(true);
-            expandedStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            right.addView(expandedStatus);
-
-            expandedDetail = new TextView(app);
-            expandedDetail.setTextColor(INK2);
-            expandedDetail.setTextSize(11);
-            expandedDetail.setPadding(0, dp(2), 0, dp(6));
-            right.addView(expandedDetail);
-
+            // Steps: no box (Mika steps sit on the card), latest at the
+            // bottom, current step ink + medium, done steps ink2.
             stepsScroll = new ScrollView(app);
-            stepsScroll.setBackground(chip(FILL, GLASS_EDGE, 12));
-            roundOutline(stepsScroll, 12, 0);
-            stepsScroll.setPadding(dp(8), dp(6), dp(8), dp(6));
             stepsScroll.setVerticalScrollBarEnabled(false);
             stepsText = new TextView(app);
-            stepsText.setTextColor(INK_SOFT);
-            stepsText.setTextSize(11);
-            stepsText.setLineSpacing(0, 1.35f);
+            stepsText.setTextSize(13);
+            stepsText.setLineSpacing(0, 1.38f);
             stepsScroll.addView(stepsText);
-            right.addView(stepsScroll, new LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
+            LinearLayout.LayoutParams stepsLp = new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.MATCH_PARENT, 1f);
+            stepsLp.leftMargin = dp(12);
+            middle.addView(stepsScroll, stepsLp);
             lastSteps = "";
+            box.addView(middle, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
 
+            // Input row, full width under preview+steps: Mika one-line
+            // hint field (42dp, radius 14, ink 5% fill, accent border
+            // when focused) with a circular send key inside the right.
             LinearLayout inputRow = new LinearLayout(app);
             inputRow.setOrientation(LinearLayout.HORIZONTAL);
-            inputRow.setPadding(0, dp(8), 0, 0);
+            inputRow.setGravity(Gravity.CENTER_VERTICAL);
+            inputRow.setBackground(chip(0x0DF2F2F4, 0, 14));
+            roundOutline(inputRow, 14, 0);
+            LinearLayout.LayoutParams inputRowLp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(42));
+            inputRowLp.topMargin = dp(10);
             messageInput = new EditText(app);
             messageInput.setHint("给 agent 发消息…");
             messageInput.setHintTextColor(INK3);
             messageInput.setTextColor(INK);
-            messageInput.setTextSize(13);
+            messageInput.setTextSize(13.5f);
             messageInput.setSingleLine(true);
+            messageInput.setBackground(null);
             messageInput.setImeOptions(EditorInfo.IME_ACTION_SEND);
-            // Mika input: radius 14, ink 5% fill; focused adds accent border.
-            messageInput.setBackground(chip(0x0DF2F2F4, 0, 14));
             messageInput.setOnFocusChangeListener((v, hasFocus) ->
-                    messageInput.setBackground(hasFocus
+                    inputRow.setBackground(hasFocus
                             ? chip(0x0DF2F2F4, 0x803D97FF, 14)
                             : chip(0x0DF2F2F4, 0, 14)));
-            messageInput.setPadding(dp(12), dp(8), dp(12), dp(8));
+            messageInput.setPadding(dp(12), 0, dp(4), 0);
             if (!draft.isEmpty()) {
                 messageInput.setText(draft);
                 messageInput.setSelection(draft.length());
             }
-            Button send = styledButton("发送", true);
-            send.setOnClickListener(v -> sendMessage());
             messageInput.setOnEditorActionListener((v, actionId, ev) -> {
                 if (actionId == EditorInfo.IME_ACTION_SEND) {
                     sendMessage();
@@ -576,20 +576,38 @@ final class OverlayBubble {
                 }
                 return false;
             });
-            inputRow.addView(messageInput,
-                    new LinearLayout.LayoutParams(0, dp(40), 1f));
+            inputRow.addView(messageInput, new LinearLayout.LayoutParams(
+                    0, LinearLayout.LayoutParams.MATCH_PARENT, 1f));
+            // Mika SendKey: 34dp accent circle, white up arrow.
+            Button send = new Button(app);
+            send.setText("↑");
+            send.setTextColor(Color.WHITE);
+            send.setTextSize(17);
+            send.setAllCaps(false);
+            send.setMinHeight(0);
+            send.setMinimumHeight(0);
+            send.setMinWidth(0);
+            send.setMinimumWidth(0);
+            send.setPadding(0, 0, 0, 0);
+            send.setElevation(0);
+            send.setStateListAnimator(null);
+            GradientDrawable sendBg = new GradientDrawable();
+            sendBg.setShape(GradientDrawable.OVAL);
+            sendBg.setColor(ACCENT);
+            send.setBackground(sendBg);
+            send.setOnClickListener(v -> sendMessage());
             LinearLayout.LayoutParams sendLp =
-                    new LinearLayout.LayoutParams(dp(52), dp(40));
-            sendLp.leftMargin = dp(6);
+                    new LinearLayout.LayoutParams(dp(34), dp(34));
+            sendLp.rightMargin = dp(4);
             inputRow.addView(send, sendLp);
-            right.addView(inputRow);
+            box.addView(inputRow, inputRowLp);
 
             sentHint = new TextView(app);
             sentHint.setTextColor(OK);
             sentHint.setTextSize(11);
-            sentHint.setPadding(0, dp(4), 0, 0);
+            sentHint.setPadding(dp(2), dp(4), 0, 0);
             sentHint.setVisibility(View.GONE);
-            right.addView(sentHint);
+            box.addView(sentHint);
 
             LinearLayout row = new LinearLayout(app);
             row.setOrientation(LinearLayout.HORIZONTAL);
@@ -610,14 +628,18 @@ final class OverlayBubble {
                     }
                 }, "overlay-bg-stop").start();
             });
-            row.addView(collapse, new LinearLayout.LayoutParams(0, dp(32), 1f));
+            Button back = smallButton("回到对话");
+            back.setOnClickListener(v -> backToConversation());
+            row.addView(back, new LinearLayout.LayoutParams(0, dp(32), 1.2f));
+            LinearLayout.LayoutParams collapseLp =
+                    new LinearLayout.LayoutParams(0, dp(32), 1f);
+            collapseLp.leftMargin = dp(6);
+            row.addView(collapse, collapseLp);
             LinearLayout.LayoutParams closeLp =
                     new LinearLayout.LayoutParams(0, dp(32), 1.4f);
             closeLp.leftMargin = dp(6);
             row.addView(close, closeLp);
-            right.addView(row);
-
-            box.addView(right, rightLp);
+            box.addView(row);
 
             // Transparent full-screen root: tap anywhere outside the card
             // collapses to the ball (draft kept, keyboard hidden by
@@ -631,6 +653,8 @@ final class OverlayBubble {
             cardLp.rightMargin = dp(12);
             cardLp.topMargin = dp(64);
             root.addView(box, cardLp);
+            expandedRoot = root;
+            expandedBox = box;
             root.setOnTouchListener((v, ev) -> {
                 if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
                     hideExpanded();
@@ -659,6 +683,112 @@ final class OverlayBubble {
         }
     }
 
+    /**
+     * Mika's back-to-conversation, multi-agent: list the MCP clients
+     * tsfunnel recorded at initialize, jump to the picked agent's app.
+     * One agent jumps straight; none says so; several show a chooser
+     * sheet over the card. Launch failures are reported, not hidden.
+     */
+    private static void backToConversation() {
+        new Thread(() -> {
+            java.util.List<String> names = new java.util.ArrayList<>();
+            try {
+                JSONObject res = ControlClient.controlCall("POST", "/control/wadb",
+                        new JSONObject().put("op", "clients"), 6000);
+                JSONArray arr = res == null ? null : res.optJSONArray("clients");
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        String n = arr.getJSONObject(i).optString("name", "");
+                        if (!n.isEmpty() && !names.contains(n)) names.add(n);
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            UI.post(() -> {
+                if (!expandedShown) return;
+                if (names.isEmpty()) {
+                    showSentHint("还没有 agent 连过，不知道回哪个对话", false);
+                } else if (names.size() == 1) {
+                    jumpToAgent(names.get(0));
+                } else {
+                    showAgentChooser(names);
+                }
+            });
+        }, "overlay-clients").start();
+    }
+
+    private static void jumpToAgent(String name) {
+        String error = AgentApps.open(app, name);
+        if (error == null) {
+            hideExpanded();
+            showCapsule();
+        } else {
+            showSentHint(error, false);
+        }
+    }
+
+    private static void showAgentChooser(java.util.List<String> names) {
+        if (expandedRoot == null || expandedBox == null) return;
+        if (agentChooser != null) expandedRoot.removeView(agentChooser);
+        LinearLayout sheet = new LinearLayout(app);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setBackground(glass(22));
+        roundOutline(sheet, 22, 8);
+        sheet.setPadding(dp(12), dp(12), dp(12), dp(12));
+        sheet.setClickable(true);
+        TextView title = new TextView(app);
+        title.setText("回到哪个 agent 的对话？");
+        title.setTextColor(INK);
+        title.setTextSize(14.5f);
+        title.setTypeface(android.graphics.Typeface.create(
+                "sans-serif-medium", android.graphics.Typeface.NORMAL));
+        sheet.addView(title);
+        for (String name : names) {
+            Button b = smallButton(AgentPresets.displayName(name));
+            b.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            b.setOnClickListener(v -> {
+                if (expandedRoot != null && agentChooser != null) {
+                    expandedRoot.removeView(agentChooser);
+                    agentChooser = null;
+                }
+                jumpToAgent(name);
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(40));
+            lp.topMargin = dp(8);
+            sheet.addView(b, lp);
+        }
+        Button cancel = smallButton("取消");
+        cancel.setOnClickListener(v -> {
+            if (expandedRoot != null && agentChooser != null) {
+                expandedRoot.removeView(agentChooser);
+                agentChooser = null;
+            }
+        });
+        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, dp(32));
+        cancelLp.topMargin = dp(8);
+        sheet.addView(cancel, cancelLp);
+        FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(
+                expandedBox.getWidth(), FrameLayout.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | (capsuleLeft ? Gravity.START : Gravity.END));
+        sheetLp.leftMargin = dp(12);
+        sheetLp.rightMargin = dp(12);
+        sheetLp.topMargin = dp(64);
+        agentChooser = sheet;
+        expandedRoot.addView(sheet, sheetLp);
+    }
+
+    private static void showSentHint(String text, boolean ok) {
+        if (sentHint == null) return;
+        sentHint.setText(text);
+        sentHint.setTextColor(ok ? OK : WARN);
+        sentHint.setVisibility(View.VISIBLE);
+        UI.postDelayed(() -> {
+            if (sentHint != null) sentHint.setVisibility(View.GONE);
+        }, 4000);
+    }
+
     private static void setStatus() {
         if (expandedStatus != null) expandedStatus.setText(expandedLine());
         if (expandedDetail != null) {
@@ -672,12 +802,42 @@ final class OverlayBubble {
                     : String.join("\n", lines);
             if (!joined.equals(lastSteps)) {
                 lastSteps = joined;
-                stepsText.setText(joined);
+                stepsText.setText(styledSteps(lines));
                 if (stepsScroll != null) {
                     stepsScroll.post(() -> stepsScroll.fullScroll(View.FOCUS_DOWN));
                 }
             }
         }
+    }
+
+    /**
+     * Mika step hierarchy: done steps ink2 with their check, the
+     * latest (current) step ink + medium weight. Plain text joined
+     * with spans; the journal lines already carry time and mark.
+     */
+    private static CharSequence styledSteps(java.util.List<String> lines) {
+        if (lines.isEmpty()) {
+            android.text.SpannableString empty =
+                    new android.text.SpannableString("暂无操作步骤");
+            empty.setSpan(new android.text.style.ForegroundColorSpan(INK3),
+                    0, empty.length(), 0);
+            return empty;
+        }
+        android.text.SpannableStringBuilder sb =
+                new android.text.SpannableStringBuilder();
+        for (int i = 0; i < lines.size(); i++) {
+            boolean current = i == lines.size() - 1;
+            int from = sb.length();
+            sb.append(lines.get(i));
+            sb.setSpan(new android.text.style.ForegroundColorSpan(
+                    current ? INK : INK2), from, sb.length(), 0);
+            if (current) {
+                sb.setSpan(new android.text.style.StyleSpan(
+                        android.graphics.Typeface.BOLD), from, sb.length(), 0);
+            }
+            if (i < lines.size() - 1) sb.append("\n");
+        }
+        return sb;
     }
 
     /** While expanded, refresh the status detail every second (run time, last action). */
@@ -705,13 +865,7 @@ final class OverlayBubble {
         draft = "";
         messageInput.setText("");
         hideKeyboard();
-        if (sentHint != null) {
-            sentHint.setText("已发送，agent 读取后会确认");
-            sentHint.setVisibility(View.VISIBLE);
-            UI.postDelayed(() -> {
-                if (sentHint != null) sentHint.setVisibility(View.GONE);
-            }, 3000);
-        }
+        showSentHint("已发送，agent 读取后会确认", true);
         setStatus();
     }
 
@@ -739,6 +893,9 @@ final class OverlayBubble {
             } catch (RuntimeException ignored) {
             }
             expanded = null;
+            expandedRoot = null;
+            expandedBox = null;
+            agentChooser = null;
             surface = null;
             expandedStatus = null;
             expandedDetail = null;
@@ -746,51 +903,12 @@ final class OverlayBubble {
             sentHint = null;
             stepsText = null;
             stepsScroll = null;
-            takeoverButton = null;
-            takeoverHint = null;
-            takeover = false;
         }
     }
 
     private static void hideAll() {
         hideCapsule();
         hideExpanded();
-    }
-
-    // ---- Touch take-over ---------------------------------------------------
-
-    private static long lastMoveAt;
-
-    private static void sendTouch(MotionEvent ev, int viewW, int viewH) {
-        if (videoW <= 0 || videoH <= 0 || viewW <= 0 || viewH <= 0) return;
-        int action;
-        switch (ev.getActionMasked()) {
-            case MotionEvent.ACTION_DOWN: action = 0; break;
-            case MotionEvent.ACTION_UP:
-            case MotionEvent.ACTION_CANCEL: action = 1; break;
-            case MotionEvent.ACTION_MOVE:
-                long now = System.currentTimeMillis();
-                if (now - lastMoveAt < 50) return;
-                lastMoveAt = now;
-                action = 2;
-                break;
-            default: return;
-        }
-        if (!touchWarned) {
-            touchWarned = true;
-            Toast.makeText(app, "接管注入已发送；MIUI 可能丢弃后台屏注入，没反应请用 agent 操作。",
-                    Toast.LENGTH_LONG).show();
-        }
-        int x = (int) (ev.getX() / viewW * videoW);
-        int y = (int) (ev.getY() / viewH * videoH);
-        new Thread(() -> {
-            try {
-                ControlClient.controlCall("POST", "/control/wadb",
-                        new JSONObject().put("op", "bg_touch")
-                                .put("action", action).put("x", x).put("y", y), 4000);
-            } catch (Exception ignored) {
-            }
-        }, "overlay-touch").start();
     }
 
     // ---- H.264 preview decoder ---------------------------------------------

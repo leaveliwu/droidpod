@@ -105,7 +105,10 @@ type App struct {
 	// agentEvents is the long-connection event log phone_wait_event
 	// waits on (agentlog.go).
 	agentEvents *agentEventLog
-	lease       *screenLease
+	// clients records MCP clientInfo names for the floating card's
+	// back-to-conversation picker (clients.go).
+	clients clientRegistry
+	lease   *screenLease
 	// wadb is the connection to this phone's own adbd over Wireless
 	// debugging (see the wadb package). It is set in main; nil in tests
 	// that do not exercise it, and the control handler refuses then.
