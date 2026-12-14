@@ -153,6 +153,15 @@ func (a *App) handleRPC(ctx context.Context, msg map[string]any) map[string]any 
 		}
 		var res json.RawMessage
 		var err error
+		if name == "phone_wait_event" {
+			// Served from the in-process event log: no phone RPC, no
+			// lease, and a held wait blocks nothing else.
+			waitRes, perr := a.waitEvent(ctx, args)
+			if perr != nil {
+				return errorResult(id, false, perr)
+			}
+			return textResult(id, marshalResult(waitRes), false)
+		}
 		if bg && name == "phone_open_app" {
 			res, err = a.openAppBackground(ctx, args, caller, leaseTTLMs)
 		} else {

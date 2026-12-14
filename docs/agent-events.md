@@ -1,15 +1,21 @@
 # Agent event bridge
 
 Background-display lifecycle and take-over requests, pushed to an agent
-(Muse or similar) over the same webhook as notifications, so the
-agent does not have to poll `phone_status`. This is Mika's
-message/take-over-request idea, addressed to an agent instead of the
-person.
+(Muse or similar) so the agent does not have to poll `phone_status`.
+This is Mika's message/take-over-request idea, addressed to an agent
+instead of the person.
 
-Set up under **Settings → Notification webhook** (URL + optional
-signing secret, shared with notification deliveries) and
-**Settings → Agent 事件桥** (master switch, default off, plus a switch
-per event type).
+Two delivery channels, same events, same gate (**Settings → Agent
+事件桥** master switch, default off, plus a switch per event type;
+nothing while paused):
+
+- **Long connection (recommended):** the agent holds the MCP tool
+  `phone_wait_event` open and the phone answers the moment an event
+  lands. No webhook URL to fill in, no relay, nothing exposed: the
+  agent dials out to the phone like every other tool call.
+- **Webhook:** when a URL is set under **Settings → Notification
+  webhook**, each event is also POSTed there, sharing the notification
+  webhook's URL and signing secret.
 
 ## Events
 
@@ -22,7 +28,32 @@ per event type).
 | `bg_task_status` | Reserved for background task status changes |
 | `bg_user_message` | The person typed a message for the agent in the floating capsule; carries `message` text (see below) |
 
-## Payload
+## Long connection: `phone_wait_event`
+
+```jsonc
+// arguments: all optional
+{"timeout_s": 50, "since": 12, "types": ["bg_user_message"]}
+// result
+{"events": [{"seq": 13, "type": "bg_user_message", "timestamp": 1800000123,
+             "package": "com.example.app", "message": "…"}],
+ "cursor": 13, "timed_out": false, "waited_ms": 812}
+```
+
+- `timeout_s`: how long the call is held open (default 50, max 120;
+  0 returns at once). An event ends the wait immediately; a timeout
+  returns `events: []` with `timed_out: true` — just call again.
+- `since`: cursor from the previous result. Events are numbered
+  (`seq`) in a bounded in-memory log (last 200); `since: 0` replays
+  the kept backlog. The cursor advances past filtered-out types too.
+- `types`: only return these types; omit for all.
+- `gap: true`: events between `since` and the oldest kept entry were
+  missed (log overflow or a tsfunnel restart). Resync
+  `user_messages` via `phone_status`, then continue from `cursor`.
+- A held wait takes no screen lease and blocks no other tool. It
+  needs the bridge master switch (and the type's switch) on, like the
+  webhook, but no URL.
+
+## Webhook payload
 
 ```http
 POST /hook HTTP/1.1
@@ -56,8 +87,10 @@ on-phone queue, bridge or no bridge:
   remaining `user_messages`.
 
 When the bridge is on, the same message is also pushed at once as a
-`bg_user_message` event so the agent need not poll; the queue remains
-the source of truth if a delivery is lost.
+`bg_user_message` event (long connection and, if set, webhook) so the
+agent need not poll; the queue remains the source of truth if a
+delivery is lost. After acting on a pushed message, ack it with
+`phone_ack_messages` so the capsule's unread badge clears.
 
 Signature verification, target rules (no loopback, no redirects,
 tailnet URLs work), pause behaviour and delivery limits are exactly
@@ -66,9 +99,15 @@ sent while paused or while the master switch / event type is off.
 
 ## Receiving on the Muse side
 
-Any HTTP receiver works. Minimal example (Python stdlib only; put it
-behind your tailnet or a tunnel, verify the signature when a secret is
-set, and forward to chat/QQ from there):
+Long connection: a small resident process loops `phone_wait_event`
+with `since` set to the last cursor, appends each event to a local
+file, and a file watcher wakes the agent. That is the setup in use:
+no inbound port anywhere, and a capsule message arrives in about a
+second plus the watcher's cadence.
+
+Webhook: any HTTP receiver works. Minimal example (Python stdlib
+only; put it behind your tailnet or a tunnel, verify the signature
+when a secret is set, and forward to chat/QQ from there):
 
 ```python
 import hashlib, hmac, json

@@ -586,3 +586,24 @@ preview, steps, input, buttons and ball restyled to the Mika glass
 tokens above, with rounded outline + elevation shadow and a short
 fade/grow entrance. Badge is now the small accent pill with ring.
 Awaiting on-device check.
+
+## Long-connection events (2026-12-14, user chose this over a relay)
+
+Muse VM's Tailscale accepts no inbound connections, so the phone
+cannot POST events to the agent; a 2-minute polling cron was tried
+and the user rejected it. Instead: new MCP tool `phone_wait_event`
+(long-poll, timeout_s default 50 max 120, since cursor, types
+filter). tsfunnel keeps a bounded in-memory agent-event log (200,
+seq-numbered); every agent event the app hands to /control/webhook
+is logged there, and a held wait returns the moment one lands.
+Design choice: the long connection respects the Agent 事件桥 master
++ per-type switches (the user's consent gate for events leaving the
+app) but needs no webhook URL; with a URL set the same event is
+also delivered by webhook. Pause still blocks everything. Tool
+descriptions/instructions updated (wait instead of polling, ack
+after acting); settings card explains no URL is needed. Muse side:
+resident waiter service loops phone_wait_event, appends to
+events.jsonl, existing hook wakes the chat (ack clears the badge).
+Go tests cover wait/timeout/cursor/filter/gap/log-only vs webhook.
+Awaiting on-device check: install, send a capsule message, chat
+should receive it within seconds.

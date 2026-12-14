@@ -102,7 +102,10 @@ type App struct {
 	paused atomic.Bool
 
 	webhooks *webhookSender
-	lease    *screenLease
+	// agentEvents is the long-connection event log phone_wait_event
+	// waits on (agentlog.go).
+	agentEvents *agentEventLog
+	lease       *screenLease
 	// wadb is the connection to this phone's own adbd over Wireless
 	// debugging (see the wadb package). It is set in main; nil in tests
 	// that do not exercise it, and the control handler refuses then.
@@ -224,6 +227,7 @@ func newApp(stateDir, localRPCURL, localSecret string) *App {
 	}
 	a.pairingCode = a.fetchPairingCode
 	a.webhooks = newWebhookSender(a.isPaused)
+	a.agentEvents = newAgentEventLog()
 	a.lease = newScreenLease(func() time.Time { return a.now() })
 	a.net = newNetworkManager(func() time.Time { return a.now() })
 	a.loadState()

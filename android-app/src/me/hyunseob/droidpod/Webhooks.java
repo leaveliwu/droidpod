@@ -110,18 +110,21 @@ final class Webhooks {
 
     /**
      * Agent event bridge: background-display lifecycle and take-over
-     * requests to the same webhook as notifications, for Muse or
-     * another agent. Same gate as notifications: nothing while paused,
-     * nothing when the master switch or this type is off, and detail is
-     * a short fixed description -- never screen content.
+     * requests for Muse or another agent. Every event goes to
+     * tsfunnel's long-connection log (phone_wait_event), so a waiting
+     * agent hears it with no webhook URL filled in; when a URL is set
+     * the same event is also delivered to that webhook. Same gate
+     * either way: nothing while paused, nothing when the master switch
+     * or this type is off, and detail is a short fixed description --
+     * never screen content.
      */
     public static boolean dispatchAgentEvent(Context ctx, String type, int display,
                                              String pkg, String detail) {
         Context app = ctx.getApplicationContext();
         if (!agentEventsEnabled(app) || !agentEventTypeEnabled(app, type)) return false;
+        if (Prefs.isPaused(app)) return false;
         String url = Prefs.webhookUrl(app);
-        if (url.isEmpty() || Prefs.isPaused(app)) return false;
-        String secret = Prefs.webhookSecret(app);
+        String secret = url.isEmpty() ? "" : Prefs.webhookSecret(app);
         webhookPool.execute(() -> {
             try {
                 if (Prefs.isPaused(app)) return;
@@ -159,9 +162,9 @@ final class Webhooks {
         if (!agentEventsEnabled(app) || !agentEventTypeEnabled(app, "bg_user_message")) {
             return false;
         }
+        if (Prefs.isPaused(app)) return false;
         String url = Prefs.webhookUrl(app);
-        if (url.isEmpty() || Prefs.isPaused(app)) return false;
-        String secret = Prefs.webhookSecret(app);
+        String secret = url.isEmpty() ? "" : Prefs.webhookSecret(app);
         String message = clip(text == null ? "" : text.trim(), UserMessages.MAX_TEXT);
         if (message.isEmpty()) return false;
         webhookPool.execute(() -> {

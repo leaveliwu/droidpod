@@ -1032,12 +1032,15 @@ public class MainActivity extends Activity {
     private LinearLayout buildAgentEventsCard() {
         LinearLayout card = card();
         card.addView(text("Agent 事件桥", 16, TEXT, true));
-        TextView desc = text("后台屏掉线、自动恢复、恢复失败、出现登录/验证码/支付界面时，"
-                + "通过上方 Notification webhook 的地址发给 Muse 等 agent，"
-                + "不用一直轮询。默认关；只发事件类型和 App 包名，不发界面内容。"
-                + "例外：你在悬浮窗里给 agent 发的消息会带上你打的文字"
-                + "（bg_user_message），消息同时存在手机队列里，agent 用 "
-                + "phone_status 读取、phone_ack_messages 确认，桥关着也不丢。",
+        TextView desc = text("后台屏掉线、自动恢复、恢复失败、出现登录/验证码/支付界面，"
+                + "还有你在悬浮窗里给 agent 发的消息，都会推给 Muse 等 agent。"
+                + "agent 用长连接（phone_wait_event）挂着等时消息秒达，"
+                + "不用填 webhook 地址，也不用轮询；填了上方 Notification webhook "
+                + "地址的话，同一事件还会再发一份到那个地址。"
+                + "默认关；只发事件类型和 App 包名，不发界面内容。"
+                + "例外：悬浮窗消息会带上你打的文字（bg_user_message），"
+                + "消息同时存在手机队列里，agent 用 phone_status 读取、"
+                + "phone_ack_messages 确认，桥关着也不丢。",
                 12, TEXT_DIM, false);
         desc.setLineSpacing(dp(2), 1f);
         card.addView(desc, topMargin(4));

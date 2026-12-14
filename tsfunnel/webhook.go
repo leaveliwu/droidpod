@@ -365,20 +365,27 @@ func webhookBody(req webhookRequest, now time.Time) ([]byte, error) {
 		if req.Agent == nil || req.Agent.Type == "" {
 			return nil, errors.New("agent.type is required for an agent event")
 		}
-		ev := *req.Agent
-		if ev.Timestamp == 0 {
-			ev.Timestamp = now.Unix()
-		}
-		if ev.Type != "bg_user_message" {
-			ev.Message = "" // only a typed user message may carry text
-		}
-		ev.Message = clipText(ev.Message, 2000)
 		return json.Marshal(struct {
 			Event string `json:"event"`
 			webhookAgentEvent
-		}{eventAgent, ev})
+		}{eventAgent, sanitizeAgentEvent(*req.Agent, now)})
 	}
 	return nil, errors.New("event must be \"notification\", \"test\" or \"agent\"")
+}
+
+// sanitizeAgentEvent is the one gate every agent event passes, whether it
+// leaves by webhook or waits in the long-connection log: only a typed
+// user message may carry text, and it is clipped.
+func sanitizeAgentEvent(ev webhookAgentEvent, now time.Time) webhookAgentEvent {
+	if ev.Timestamp == 0 {
+		ev.Timestamp = now.Unix()
+	}
+	if ev.Type != "bg_user_message" {
+		ev.Message = ""
+	}
+	ev.Message = clipText(ev.Message, 2000)
+	ev.Detail = clipText(ev.Detail, 200)
+	return ev
 }
 
 // webhookErrText describes a failed delivery without the URL: a webhook URL
@@ -514,10 +521,18 @@ func (a *App) handleControlWebhook(w http.ResponseWriter, r *http.Request) {
 		writeControlJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "the request is not valid JSON"})
 		return
 	}
-	u, err := validateWebhookURL(req.URL)
-	if err != nil {
-		writeControlJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
-		return
+	// An agent event with no URL is long-connection only: it lands in the
+	// event log phone_wait_event waits on and no webhook is sent, so the
+	// person never has to fill in an address for the push to work.
+	logOnly := req.Event == eventAgent && strings.TrimSpace(req.URL) == ""
+	var u *url.URL
+	if !logOnly {
+		var err error
+		u, err = validateWebhookURL(req.URL)
+		if err != nil {
+			writeControlJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": err.Error()})
+			return
+		}
 	}
 	body, err := webhookBody(req, a.webhooks.now())
 	if err != nil {
@@ -530,6 +545,15 @@ func (a *App) handleControlWebhook(w http.ResponseWriter, r *http.Request) {
 		a.webhooks.countDropped()
 		writeControlJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "paused"})
 		return
+	}
+	if req.Event == eventAgent {
+		// Every agent event joins the long-connection log, webhook or not:
+		// a waiting agent hears it either way.
+		seq := a.eventLog().publish(sanitizeAgentEvent(*req.Agent, a.webhooks.now()))
+		if logOnly {
+			writeControlJSON(w, http.StatusAccepted, map[string]any{"ok": true, "queued": false, "seq": seq})
+			return
+		}
 	}
 	job := webhookJob{url: u.String(), secret: req.Secret, event: req.Event, body: body}
 

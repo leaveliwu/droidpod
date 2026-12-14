@@ -3,11 +3,12 @@ package main
 // mcpInstructions is sent once at initialize; keep it within 150 words.
 const mcpInstructions = "DroidPod drives a real Android phone. " +
 	"Input tools return `outcome`: `sent` (delivered once), `not_sent` (rejected before delivery; fix the `error_code`/`hint`, then retry) or `unknown` (may have been delivered: check the screen or `phone_status.last_actions` first, never blindly resend). " +
-	"Screens come as a compact tree, one line per node: `[node_id] Class \"text\" #res_id flags [l,t,r,b]`. " +
-	"Input tools already return the settled tree (`return_tree:false` skips it), so do not call `phone_get_tree` after them. " +
+	"Screens are a compact tree, one line per node: `[node_id] Class \"text\" #res_id flags [l,t,r,b]`. " +
+	"Input tools return the settled tree (`return_tree:false` skips it); do not call `phone_get_tree` after them. " +
 	"A `node_id` is valid only for the latest tree; an old one fails with `stale_node` plus a fresh tree. " +
 	"Use `phone_wait` instead of polling, and `phone_scroll` with `until_text` to find off-screen items. " +
-	"`phone_type` replaces the field text and reports `value_before`. " +
+	"Hold `phone_wait_event` open for capsule messages instead of polling. " +
+	"`phone_type` replaces field text and reports `value_before`. " +
 	"`phone_reply_notification` answers without opening the app; `operation_id` makes retries idempotent. " +
 	"Screen tools accept `display:\"background\"` to work on the hidden virtual display instead of the main screen; node_ids belong to the latest tree of that display."
 
@@ -25,6 +26,7 @@ var toolActions = map[string]toolSpec{
 	"phone_list_apps":          {"list_apps", false, screenNone},
 	"phone_notifications":      {"get_notifications", false, screenNone},
 	"phone_ack_messages":       {"ack_messages", false, screenNone},
+	"phone_wait_event":         {"wait_event", false, screenNone},
 	"phone_click":              {"click", true, screenControl},
 	"phone_type":               {"type", true, screenControl},
 	"phone_scroll":             {"scroll", true, screenControl},
@@ -73,7 +75,7 @@ var returnTreeProp = prop("boolean", "Default true: wait for the screen to settl
 var mcpTools = []map[string]any{
 	{
 		"name":        "phone_status",
-		"description": "Phone state: screen_on, is_locked, ime_visible, screen_size, foreground_package, top windows, service health (accessibility_enabled, notification_listener_enabled, battery_optimization_ignored, post_notifications_granted, plus issues[] with code and user_action only when a permission or setup check needs user attention), sensitive_app_active (the foreground app is protected by Sensitive App Guard and cannot be read or touched), screen_lease (present while a client holds the screen lease, with owner, mine, in_flight and expires_in_ms), background_display (running, display_id, package last started there, enabled/paired/shell_status for the hidden virtual display), last_actions (the 5 most recent inputs with their outcome), and user_messages (unread messages the person typed in the floating capsule for you, oldest first; reading status does not mark them read — ack with phone_ack_messages after acting). Read last_actions after an `unknown` outcome before retrying.",
+		"description": "Phone state: screen_on, is_locked, ime_visible, screen_size, foreground_package, top windows, service health (accessibility_enabled, notification_listener_enabled, battery_optimization_ignored, post_notifications_granted, plus issues[] with code and user_action only when a permission or setup check needs user attention), sensitive_app_active (the foreground app is protected by Sensitive App Guard and cannot be read or touched), screen_lease (present while a client holds the screen lease, with owner, mine, in_flight and expires_in_ms), background_display (running, display_id, package last started there, enabled/paired/shell_status for the hidden virtual display), last_actions (the 5 most recent inputs with their outcome), and user_messages (unread messages the person typed in the floating capsule for you, oldest first; reading status does not mark them read — ack with phone_ack_messages after acting; new messages are pushed to a held phone_wait_event call, so do not poll this for them). Read last_actions after an `unknown` outcome before retrying.",
 		"inputSchema": schema(nil, map[string]any{}),
 	},
 	{
@@ -207,10 +209,21 @@ var mcpTools = []map[string]any{
 	},
 	{
 		"name":        "phone_ack_messages",
-		"description": "Mark user_messages (typed by the person in the floating capsule, reported by phone_status) as read after you have acted on them. Pass ids to ack only those, or omit ids to ack all unread. Returns acked count and the remaining unread user_messages.",
+		"description": "Mark user_messages (typed by the person in the floating capsule, pushed via phone_wait_event and also reported by phone_status) as read after you have acted on them; acking clears the capsule's unread badge. Pass ids to ack only those, or omit ids to ack all unread. Returns acked count and the remaining unread user_messages.",
 		"inputSchema": schema(nil, map[string]any{
 			"ids": map[string]any{"type": "array", "items": map[string]any{"type": "integer"},
 				"description": "Message ids from phone_status.user_messages; omit to ack all."},
+		}),
+	},
+	{
+		"name":        "phone_wait_event",
+		"description": "Long-poll for agent events instead of polling phone_status: hold this call open and it returns the moment an event lands — bg_user_message (text the person typed in the floating capsule for you; act on it, then ack with phone_ack_messages), bg_display_dropped / bg_display_recovered / bg_display_recovery_failed (background display lifecycle), bg_takeover_needed (login/captcha/payment/password screen on the background display). Returns events[] (each with seq, type, timestamp, display, package, detail, and message on bg_user_message), cursor, timed_out and waited_ms. Loop: call again with since=cursor; on timed_out with no events just call again. since=0 replays the kept backlog. gap:true means events were missed (log overflow or server restart): resync user_messages via phone_status, then continue from cursor. Events flow only while the Agent event bridge switch is on in the phone settings; no webhook URL is needed for this tool. A held wait does not block other tools.",
+		"inputSchema": schema(nil, map[string]any{
+			"timeout_s": prop("integer", "How long to hold the call open waiting (default 50, max 120). 0 returns immediately with whatever is already queued."),
+			"since":     prop("integer", "Cursor from the previous phone_wait_event result; omit or 0 to replay the kept backlog."),
+			"types": map[string]any{"type": "array",
+				"items":       map[string]any{"type": "string", "enum": []string{"bg_user_message", "bg_display_dropped", "bg_display_recovered", "bg_display_recovery_failed", "bg_takeover_needed", "bg_task_status"}},
+				"description": "Only return these event types; omit for all. The cursor still advances past filtered-out events."},
 		}),
 	},
 }
