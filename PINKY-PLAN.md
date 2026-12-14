@@ -335,3 +335,7 @@ Implemented and built, awaiting on-device verification:
   scrcpy server start as shell via wadb, virtual display creation,
   calculator landing on it, accessibility seeing the display,
   close/reopen leaving no orphan server, screen-off behaviour.
+
+## 阶段 2 真机结果（2026-12-14 21:14，用户截图）
+
+后台屏幕已开：display 4，计算器已启动到该屏，主屏不受影响；scrcpy server 运行中（视频流已收 0 KB，静态画面或未出帧，待观察）；无障碍读到 display 4：1 个窗口、约 102 个节点，计算器在该屏上。阶段 2 完成。下一步阶段 3：无障碍按 display id 改造 + MCP 工具面，让 Muse 能在后台屏上读/点/打字。
