@@ -561,3 +561,28 @@ status, run time/unread, step list (journal, latest last,
 auto-scroll, HH:mm:ss + tool + summary + outcome mark; journal
 kept 20), message input + send, collapse / close buttons.
 Awaiting on-device check.
+
+### Overlay outside-tap collapse + glass visuals (2026-12-14)
+
+User feedback: expanded card was modal (blank area dead, only the
+collapse button worked), visuals lacked Mika's rounded/glass detail,
+unread badge too loud.
+
+Mika visuals read from source: glass = surface (dark 0x1A1A1D) at
+95% alpha + 0.5dp glassEdge hairline (white 8%) + 8dp float shadow
+(ambient 25% / spot 30%); no backdrop blur over other apps. Card
+radius 22, preview ScreenShape radius 14 + 1dp glassEdge + black
+behind; input radius 14, ink-5% fill, focused accent-50% border;
+small button 32dp radius 16 semibold caption, secondary fill +
+hairline, send = accent pill; badge = min 15dp accent fill with
+surface ring, not red.
+
+Ours now: expanded window is a transparent full-screen root with the
+card anchored to the ball's side; tap outside collapses to the ball
+(draft kept, keyboard hidden) and is consumed, so it never mis-taps
+the app underneath (chosen over FLAG_NOT_TOUCH_MODAL +
+ACTION_OUTSIDE, which would let that first tap through). Card,
+preview, steps, input, buttons and ball restyled to the Mika glass
+tokens above, with rounded outline + elevation shadow and a short
+fade/grow entrance. Badge is now the small accent pill with ring.
+Awaiting on-device check.

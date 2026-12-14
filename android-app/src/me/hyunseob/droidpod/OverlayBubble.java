@@ -2,8 +2,10 @@ package me.hyunseob.droidpod;
 
 import android.content.Context;
 import android.graphics.Color;
+import android.graphics.Outline;
 import android.graphics.PixelFormat;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.StateListDrawable;
 import android.media.MediaCodec;
 import android.media.MediaFormat;
 import android.os.Build;
@@ -188,14 +190,20 @@ final class OverlayBubble {
      * the input is tapped; ours is focusable while expanded but the
      * keyboard stays hidden until the field is tapped). The capsule
      * keeps FLAG_NOT_FOCUSABLE and never steals input.
+     *
+     * The window is full-screen with a transparent root around the card:
+     * a tap outside the card collapses it and is consumed there, so it
+     * never falls through as a mis-tap on the app underneath (the
+     * FLAG_NOT_TOUCH_MODAL + ACTION_OUTSIDE route would let that first
+     * tap through). Only while expanded; collapse restores the app.
      */
     private static WindowManager.LayoutParams expandedParams() {
         int type = Build.VERSION.SDK_INT >= 26
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
         WindowManager.LayoutParams p = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.WRAP_CONTENT,
-                WindowManager.LayoutParams.WRAP_CONTENT, type,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT, type,
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         p.gravity = Gravity.TOP | Gravity.START;
@@ -213,6 +221,47 @@ final class OverlayBubble {
         g.setColor(color);
         g.setCornerRadius(dp(radiusDp));
         return g;
+    }
+
+    // Mika dark glass palette (Colors.kt DarkColors + CapsuleContent.glass):
+    // surface at 95% alpha, 0.5dp glassEdge hairline, 8dp float shadow.
+    // No backdrop blur over other apps, so glass = near-opaque surface +
+    // hairline + soft shadow.
+    private static final int SURFACE = 0xF21A1A1D;
+    private static final int GLASS_EDGE = 0x14FFFFFF;
+    private static final int INK = 0xFFF2F2F4;
+    private static final int INK2 = 0xFFA4A5AD;
+    private static final int INK3 = 0xFF6C6D75;
+    private static final int INK_SOFT = 0xFFC6C6CD;
+    private static final int FILL = 0x14FFFFFF;
+    private static final int ACCENT = 0xFF3D97FF;
+    private static final int OK = 0xFF3CCF7A;
+    private static final int WARN = 0xFFFFB340;
+    private static final int WARN_SOLID = 0xFFFF9F0A;
+
+    private static GradientDrawable glass(int radiusDp) {
+        GradientDrawable g = rounded(SURFACE, radiusDp);
+        g.setStroke(Math.max(1, dp(1) / 2), GLASS_EDGE);
+        return g;
+    }
+
+    private static GradientDrawable chip(int color, int strokeColor, int radiusDp) {
+        GradientDrawable g = rounded(color, radiusDp);
+        if (strokeColor != 0) g.setStroke(Math.max(1, dp(1) / 2), strokeColor);
+        return g;
+    }
+
+    /** Rounded outline so elevation casts a Mika-like soft shadow and clips. */
+    private static void roundOutline(View v, int radiusDp, float elevationDp) {
+        final int r = dp(radiusDp);
+        v.setOutlineProvider(new android.view.ViewOutlineProvider() {
+            @Override
+            public void getOutline(View view, Outline outline) {
+                outline.setRoundRect(0, 0, view.getWidth(), view.getHeight(), r);
+            }
+        });
+        v.setClipToOutline(true);
+        v.setElevation(dp((int) elevationDp));
     }
 
     private static void excludeFromAccessibility(View v) {
@@ -280,28 +329,34 @@ final class OverlayBubble {
                 FrameLayout ball = new FrameLayout(app);
                 capsuleText = new TextView(app);
                 capsuleText.setText("●");
-                capsuleText.setTextColor(recovering ? 0xFFFFB020 : 0xFF3FB950);
-                capsuleText.setTextSize(15);
+                capsuleText.setTextColor(recovering ? WARN : OK);
+                capsuleText.setTextSize(11);
                 capsuleText.setGravity(Gravity.CENTER);
                 GradientDrawable circle = new GradientDrawable();
                 circle.setShape(GradientDrawable.OVAL);
-                circle.setColor(0xE61C2129);
-                circle.setStroke(dp(1), 0x66FFFFFF);
+                circle.setColor(SURFACE);
+                circle.setStroke(Math.max(1, dp(1) / 2), GLASS_EDGE);
                 capsuleText.setBackground(circle);
+                roundOutline(capsuleText, 20, 8);
                 FrameLayout.LayoutParams ballLp =
                         new FrameLayout.LayoutParams(dp(40), dp(40), Gravity.CENTER);
                 ball.addView(capsuleText, ballLp);
+                // Mika badge: small accent pill with a surface ring, not a
+                // big red dot (CapsuleContent.Badge: min 15dp, accent fill).
                 capsuleBadge = new TextView(app);
                 capsuleBadge.setTextColor(Color.WHITE);
                 capsuleBadge.setTextSize(9);
                 capsuleBadge.setGravity(Gravity.CENTER);
                 GradientDrawable badgeBg = new GradientDrawable();
                 badgeBg.setShape(GradientDrawable.OVAL);
-                badgeBg.setColor(0xFFD64545);
+                badgeBg.setColor(ACCENT);
+                badgeBg.setStroke(dp(2), 0xFF1A1A1D);
                 capsuleBadge.setBackground(badgeBg);
                 capsuleBadge.setVisibility(View.GONE);
                 FrameLayout.LayoutParams badgeLp = new FrameLayout.LayoutParams(
                         dp(16), dp(16), Gravity.TOP | Gravity.END);
+                badgeLp.topMargin = dp(3);
+                badgeLp.rightMargin = dp(3);
                 ball.addView(capsuleBadge, badgeLp);
                 excludeFromAccessibility(ball);
                 capsule = ball;
@@ -322,7 +377,7 @@ final class OverlayBubble {
                 wm.addView(capsule, p);
                 wakeCapsule();
             }
-            capsuleText.setTextColor(recovering ? 0xFFFFB020 : 0xFF3FB950);
+            capsuleText.setTextColor(recovering ? WARN : OK);
             int unread = UserMessages.unreadCount(app);
             if (unread > 0) {
                 capsuleBadge.setText(String.valueOf(unread));
@@ -355,12 +410,38 @@ final class OverlayBubble {
         }
     }
 
+    /** Mika small button: 32dp, radius 16, semibold caption; secondary =
+     *  fill + hairline, primary = accent pill. */
     private static Button smallButton(String text) {
+        return styledButton(text, false);
+    }
+
+    private static Button styledButton(String text, boolean primary) {
         Button b = new Button(app);
         b.setText(text);
         b.setTextSize(12);
-        b.setMinHeight(dp(36));
-        b.setPadding(dp(6), 0, dp(6), 0);
+        b.setTypeface(android.graphics.Typeface.create("sans-serif-medium",
+                android.graphics.Typeface.NORMAL));
+        b.setTextColor(primary ? Color.WHITE : INK);
+        b.setAllCaps(false);
+        b.setMinHeight(0);
+        b.setMinimumHeight(0);
+        b.setMinWidth(0);
+        b.setMinimumWidth(0);
+        b.setPadding(dp(10), 0, dp(10), 0);
+        b.setElevation(0);
+        b.setStateListAnimator(null);
+        StateListDrawable bg = new StateListDrawable();
+        if (primary) {
+            bg.addState(new int[]{android.R.attr.state_pressed},
+                    chip(0xFF2F7FE0, 0, 20));
+            bg.addState(new int[]{}, chip(ACCENT, 0, 20));
+        } else {
+            bg.addState(new int[]{android.R.attr.state_pressed},
+                    chip(0x24FFFFFF, GLASS_EDGE, 16));
+            bg.addState(new int[]{}, chip(FILL, GLASS_EDGE, 16));
+        }
+        b.setBackground(bg);
         return b;
     }
 
@@ -380,11 +461,14 @@ final class OverlayBubble {
 
             LinearLayout box = new LinearLayout(app);
             box.setOrientation(LinearLayout.HORIZONTAL);
-            box.setBackground(rounded(0xF2141619, 22));
+            box.setBackground(glass(22));
+            roundOutline(box, 22, 8);
             box.setPadding(dp(12), dp(12), dp(12), dp(12));
+            box.setClickable(true); // inside taps never reach the scrim
             excludeFromAccessibility(box);
 
-            // Left: preview, view-only by default.
+            // Left: preview, view-only by default. Mika ScreenShape:
+            // radius 14, 1dp glassEdge border, black behind the picture.
             LinearLayout left = new LinearLayout(app);
             left.setOrientation(LinearLayout.VERTICAL);
             surface = new SurfaceView(app);
@@ -395,10 +479,16 @@ final class OverlayBubble {
                 if (takeover) sendTouch(ev, v.getWidth(), v.getHeight());
                 return true;
             });
-            left.addView(surface, new LinearLayout.LayoutParams(pw, ph));
+            FrameLayout previewFrame = new FrameLayout(app);
+            previewFrame.setBackground(chip(Color.BLACK, GLASS_EDGE, 14));
+            roundOutline(previewFrame, 14, 0);
+            previewFrame.addView(surface, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT));
+            left.addView(previewFrame, new LinearLayout.LayoutParams(pw, ph));
             takeoverHint = new TextView(app);
             takeoverHint.setText("仅查看");
-            takeoverHint.setTextColor(0xFF9AA4B0);
+            takeoverHint.setTextColor(INK3);
             takeoverHint.setTextSize(10);
             takeoverHint.setGravity(Gravity.CENTER);
             takeoverHint.setPadding(0, dp(4), 0, dp(4));
@@ -407,12 +497,16 @@ final class OverlayBubble {
             takeoverButton.setOnClickListener(v -> {
                 takeover = !takeover;
                 takeoverButton.setText(takeover ? "交还" : "接管");
+                takeoverButton.setTextColor(takeover ? WARN : INK);
+                takeoverButton.setBackground(takeover
+                        ? chip(0x29FF9F0A, 0x80FF9F0A, 16)
+                        : chip(FILL, GLASS_EDGE, 16));
                 takeoverHint.setText(takeover
                         ? "接管中，点画面操作\n（MIUI 可能丢弃注入）" : "仅查看");
-                takeoverHint.setTextColor(takeover ? 0xFFFFB020 : 0xFF9AA4B0);
+                takeoverHint.setTextColor(takeover ? WARN : INK3);
             });
             left.addView(takeoverButton,
-                    new LinearLayout.LayoutParams(pw, dp(36)));
+                    new LinearLayout.LayoutParams(pw, dp(32)));
             box.addView(left, new LinearLayout.LayoutParams(pw,
                     LinearLayout.LayoutParams.MATCH_PARENT));
 
@@ -424,27 +518,29 @@ final class OverlayBubble {
             rightLp.leftMargin = dp(12);
 
             expandedStatus = new TextView(app);
-            expandedStatus.setTextColor(Color.WHITE);
+            expandedStatus.setTextColor(INK);
             expandedStatus.setTextSize(13);
-            expandedStatus.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            expandedStatus.setTypeface(android.graphics.Typeface.create(
+                    "sans-serif-medium", android.graphics.Typeface.NORMAL));
             expandedStatus.setSingleLine(true);
             expandedStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
             right.addView(expandedStatus);
 
             expandedDetail = new TextView(app);
-            expandedDetail.setTextColor(0xFFC7D0DA);
+            expandedDetail.setTextColor(INK2);
             expandedDetail.setTextSize(11);
             expandedDetail.setPadding(0, dp(2), 0, dp(6));
             right.addView(expandedDetail);
 
             stepsScroll = new ScrollView(app);
-            stepsScroll.setBackground(rounded(0xFF1A1E24, 12));
+            stepsScroll.setBackground(chip(FILL, GLASS_EDGE, 12));
+            roundOutline(stepsScroll, 12, 0);
             stepsScroll.setPadding(dp(8), dp(6), dp(8), dp(6));
+            stepsScroll.setVerticalScrollBarEnabled(false);
             stepsText = new TextView(app);
-            stepsText.setTextColor(0xFFD6DEE8);
+            stepsText.setTextColor(INK_SOFT);
             stepsText.setTextSize(11);
-            stepsText.setTypeface(android.graphics.Typeface.MONOSPACE);
-            stepsText.setLineSpacing(0, 1.25f);
+            stepsText.setLineSpacing(0, 1.35f);
             stepsScroll.addView(stepsText);
             right.addView(stepsScroll, new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f));
@@ -455,18 +551,23 @@ final class OverlayBubble {
             inputRow.setPadding(0, dp(8), 0, 0);
             messageInput = new EditText(app);
             messageInput.setHint("给 agent 发消息…");
-            messageInput.setHintTextColor(0xFF7A8594);
-            messageInput.setTextColor(Color.WHITE);
+            messageInput.setHintTextColor(INK3);
+            messageInput.setTextColor(INK);
             messageInput.setTextSize(13);
             messageInput.setSingleLine(true);
             messageInput.setImeOptions(EditorInfo.IME_ACTION_SEND);
-            messageInput.setBackground(rounded(0xFF23282F, 12));
-            messageInput.setPadding(dp(10), dp(8), dp(10), dp(8));
+            // Mika input: radius 14, ink 5% fill; focused adds accent border.
+            messageInput.setBackground(chip(0x0DF2F2F4, 0, 14));
+            messageInput.setOnFocusChangeListener((v, hasFocus) ->
+                    messageInput.setBackground(hasFocus
+                            ? chip(0x0DF2F2F4, 0x803D97FF, 14)
+                            : chip(0x0DF2F2F4, 0, 14)));
+            messageInput.setPadding(dp(12), dp(8), dp(12), dp(8));
             if (!draft.isEmpty()) {
                 messageInput.setText(draft);
                 messageInput.setSelection(draft.length());
             }
-            Button send = smallButton("发送");
+            Button send = styledButton("发送", true);
             send.setOnClickListener(v -> sendMessage());
             messageInput.setOnEditorActionListener((v, actionId, ev) -> {
                 if (actionId == EditorInfo.IME_ACTION_SEND) {
@@ -484,7 +585,7 @@ final class OverlayBubble {
             right.addView(inputRow);
 
             sentHint = new TextView(app);
-            sentHint.setTextColor(0xFF7FD08A);
+            sentHint.setTextColor(OK);
             sentHint.setTextSize(11);
             sentHint.setPadding(0, dp(4), 0, 0);
             sentHint.setVisibility(View.GONE);
@@ -509,24 +610,47 @@ final class OverlayBubble {
                     }
                 }, "overlay-bg-stop").start();
             });
-            row.addView(collapse, new LinearLayout.LayoutParams(0, dp(36), 1f));
+            row.addView(collapse, new LinearLayout.LayoutParams(0, dp(32), 1f));
             LinearLayout.LayoutParams closeLp =
-                    new LinearLayout.LayoutParams(0, dp(36), 1.4f);
+                    new LinearLayout.LayoutParams(0, dp(32), 1.4f);
             closeLp.leftMargin = dp(6);
             row.addView(close, closeLp);
             right.addView(row);
 
             box.addView(right, rightLp);
 
+            // Transparent full-screen root: tap anywhere outside the card
+            // collapses to the ball (draft kept, keyboard hidden by
+            // hideExpanded) and the tap is consumed, never mis-tapping
+            // the app underneath.
+            FrameLayout root = new FrameLayout(app);
+            excludeFromAccessibility(root);
+            FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(cardW, cardH,
+                    Gravity.TOP | (capsuleLeft ? Gravity.START : Gravity.END));
+            cardLp.leftMargin = dp(12);
+            cardLp.rightMargin = dp(12);
+            cardLp.topMargin = dp(64);
+            root.addView(box, cardLp);
+            root.setOnTouchListener((v, ev) -> {
+                if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                    hideExpanded();
+                    showCapsule();
+                }
+                return true;
+            });
+
             WindowManager.LayoutParams p = expandedParams();
-            p.width = cardW;
-            p.height = cardH;
-            p.x = capsuleLeft ? dp(12) : dm.widthPixels - cardW - dp(12);
-            p.y = dp(64);
-            expanded = box;
+            expanded = root;
             expandedShown = true;
             setStatus();
             wm.addView(expanded, p);
+            // Gentle Mika-like entrance: fade + slight grow from the ball side.
+            box.setAlpha(0f);
+            box.setScaleX(0.96f);
+            box.setScaleY(0.96f);
+            box.setPivotX(capsuleLeft ? 0f : cardW);
+            box.setPivotY(0f);
+            box.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180).start();
             startDecoder();
             startStatusTicker();
         } catch (RuntimeException e) {
