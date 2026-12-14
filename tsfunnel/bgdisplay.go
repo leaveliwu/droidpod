@@ -19,6 +19,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/binary"
 	"encoding/hex"
 	"errors"
@@ -77,6 +78,28 @@ type bgSession struct {
 	packets    int64
 	exited     chan struct{}
 	closeOnce  sync.Once
+
+	// Video ring for the floating preview (stage 5): recent packets
+	// with sequence numbers, polled by the app over the sealed control
+	// link. lastConfig/lastKey let a late subscriber start decoding.
+	videoW, videoH int
+	ring           []bgVideoPacket
+	ringBytes      int
+	seq            int64
+	lastConfig     *bgVideoPacket
+}
+
+// bgVideoPacket is one scrcpy video packet (or a session marker).
+type bgVideoPacket struct {
+	Seq     int64  `json:"seq"`
+	PTSUs   int64  `json:"pts_us,omitempty"`
+	Config  bool   `json:"config,omitempty"`
+	Key     bool   `json:"key,omitempty"`
+	Session bool   `json:"session,omitempty"`
+	Width   int    `json:"width,omitempty"`
+	Height  int    `json:"height,omitempty"`
+	DataB64 string `json:"data_b64,omitempty"`
+	data    []byte
 }
 
 type bgStatus struct {
@@ -247,7 +270,7 @@ func (b *bgDisplay) start(ctx context.Context, m *wadb.Manager, jarPath string, 
 		_, _ = m.Shell(ctx, "rm -f "+runJar)
 		return b.fail(err)
 	}
-	go s.discardVideo()
+	go s.pumpVideo()
 	go s.discardControl()
 
 	id, err := s.waitDisplayID(ctx)
@@ -425,32 +448,169 @@ func (s *bgSession) startError(what string, err error) error {
 	return fmt.Errorf("scrcpy %s: %w", what, err)
 }
 
-// discardVideo reads and counts the video stream so the server never
-// blocks on an unread socket. Packets are parsed, not just drained, so
-// a malformed stream is visible in the count stopping.
-func (s *bgSession) discardVideo() {
-	r := bufio.NewReaderSize(s.video, 256<<10)
+// Video packet header flags (scrcpy Streamer.java). The first packet is
+// a session marker (flagSession, carrying the video size), then a config
+// packet (SPS/PPS) and key frames. Stage 2/3 parsed bit 63 as "config"
+// and skipped its payload, desyncing the stream at the first packet --
+// that is why video_kb stayed 0 on device.
+const (
+	bgFlagSession  = uint64(1) << 63
+	bgFlagConfig   = uint64(1) << 62
+	bgFlagKeyFrame = uint64(1) << 61
+	bgPTSMask      = bgFlagKeyFrame - 1
+	bgMaxPacket    = 64 << 20
+	bgRingMaxBytes = 8 << 20
+	bgRingMaxPkts  = 600
+)
+
+// readVideoPacket reads one packet from the video stream.
+func readVideoPacket(r io.Reader) (bgVideoPacket, error) {
 	var hdr [12]byte
+	if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		return bgVideoPacket{}, err
+	}
+	ptsFlags := binary.BigEndian.Uint64(hdr[:8])
+	if ptsFlags&bgFlagSession != 0 {
+		return bgVideoPacket{
+			Session: true,
+			Width:   int(binary.BigEndian.Uint32(hdr[4:8])),
+			Height:  int(binary.BigEndian.Uint32(hdr[8:12])),
+		}, nil
+	}
+	size := binary.BigEndian.Uint32(hdr[8:12])
+	if size > bgMaxPacket {
+		return bgVideoPacket{}, fmt.Errorf("video packet too large (%d bytes)", size)
+	}
+	p := bgVideoPacket{data: make([]byte, size)}
+	if _, err := io.ReadFull(r, p.data); err != nil {
+		return bgVideoPacket{}, err
+	}
+	if ptsFlags&bgFlagConfig != 0 {
+		p.Config = true
+	} else {
+		p.PTSUs = int64(ptsFlags & bgPTSMask)
+		p.Key = ptsFlags&bgFlagKeyFrame != 0
+	}
+	return p, nil
+}
+
+// pumpVideo reads and counts the video stream so the server never
+// blocks on an unread socket, keeping recent packets for the floating
+// preview to poll.
+func (s *bgSession) pumpVideo() {
+	r := bufio.NewReaderSize(s.video, 256<<10)
 	for {
-		if _, err := io.ReadFull(r, hdr[:]); err != nil {
+		p, err := readVideoPacket(r)
+		if err != nil {
 			return
 		}
-		ptsFlags := binary.BigEndian.Uint64(hdr[:8])
-		var size int64
-		if ptsFlags&(uint64(1)<<63) == 0 {
-			size = int64(binary.BigEndian.Uint32(hdr[8:12]))
-			if size > 64<<20 {
-				return
-			}
-			if _, err := io.CopyN(io.Discard, r, size); err != nil {
-				return
-			}
-		}
 		s.mu.Lock()
+		s.seq++
+		p.Seq = s.seq
 		s.packets++
-		s.videoBytes += 12 + size
+		s.videoBytes += 12 + int64(len(p.data))
+		if p.Session {
+			s.videoW, s.videoH = p.Width, p.Height
+		}
+		if p.Config {
+			cp := p
+			s.lastConfig = &cp
+		}
+		s.ring = append(s.ring, p)
+		s.ringBytes += len(p.data)
+		for len(s.ring) > bgRingMaxPkts || s.ringBytes > bgRingMaxBytes {
+			s.ringBytes -= len(s.ring[0].data)
+			s.ring = s.ring[1:]
+		}
 		s.mu.Unlock()
 	}
+}
+
+// videoSince returns packets after sinceSeq for the preview poller. A
+// fresh or fallen-behind subscriber (sinceSeq 0, or older than the
+// ring) gets the session size, the config packet and from the latest
+// key frame on, so its decoder can start immediately.
+func (s *bgSession) videoSince(sinceSeq int64) (int64, int, int, []bgVideoPacket) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []bgVideoPacket
+	behind := sinceSeq == 0 || (len(s.ring) > 0 && sinceSeq < s.ring[0].Seq-1)
+	if behind {
+		out = append(out, bgVideoPacket{Seq: s.seq, Session: true,
+			Width: s.videoW, Height: s.videoH})
+		if s.lastConfig != nil {
+			out = append(out, *s.lastConfig)
+		}
+		start := 0
+		for i, p := range s.ring {
+			if p.Key {
+				start = i
+			}
+		}
+		out = append(out, s.ring[start:]...)
+	} else {
+		for _, p := range s.ring {
+			if p.Seq > sinceSeq {
+				out = append(out, p)
+			}
+		}
+	}
+	// Cap one poll at ~1 MiB of payload; the next poll continues.
+	total := 0
+	cut := len(out)
+	for i, p := range out {
+		total += len(p.data)
+		if total > 1<<20 && i > 0 {
+			cut = i
+			break
+		}
+	}
+	out = out[:cut]
+	for i := range out {
+		if len(out[i].data) > 0 {
+			out[i].DataB64 = base64.StdEncoding.EncodeToString(out[i].data)
+		}
+		out[i].data = nil
+	}
+	return s.seq, s.videoW, s.videoH, out
+}
+
+// injectTouch sends one touch event to the background display through
+// scrcpy (take-over from the floating window). x/y are in video-frame
+// coordinates. MIUI may drop injected input on background displays;
+// the caller cannot tell from here, so the UI says so.
+func (s *bgSession) injectTouch(action int, x, y int) error {
+	s.mu.Lock()
+	w, h := s.videoW, s.videoH
+	s.mu.Unlock()
+	if w <= 0 || h <= 0 {
+		return errors.New("background display video size unknown yet")
+	}
+	b := make([]byte, 32)
+	b[0] = 2 // TypeInjectTouchEvent
+	b[1] = byte(action)
+	pointer := int64(-2) // generic finger
+	binary.BigEndian.PutUint64(b[2:], uint64(pointer))
+	binary.BigEndian.PutUint32(b[10:], uint32(int32(x)))
+	binary.BigEndian.PutUint32(b[14:], uint32(int32(y)))
+	binary.BigEndian.PutUint16(b[18:], uint16(w))
+	binary.BigEndian.PutUint16(b[20:], uint16(h))
+	pressure := uint16(0xffff)
+	if action == 1 { // up
+		pressure = 0
+	}
+	binary.BigEndian.PutUint16(b[22:], pressure)
+	_ = s.control.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_, err := s.control.Write(b)
+	return err
+}
+
+// resetVideo asks the server for a fresh config + key frame, so a
+// preview that just expanded can start decoding at once.
+func (s *bgSession) resetVideo() error {
+	_ = s.control.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	_, err := s.control.Write([]byte{17}) // TypeResetVideo
+	return err
 }
 
 func (s *bgSession) discardControl() {
@@ -545,4 +705,41 @@ func (b *bgDisplay) desired() (bool, string) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.want, b.wantPkg
+}
+
+// videoSince proxies the running session's video ring.
+func (b *bgDisplay) videoSince(sinceSeq int64) (int64, int, int, []bgVideoPacket, bool) {
+	b.mu.Lock()
+	s := b.sess
+	b.mu.Unlock()
+	if s == nil {
+		return 0, 0, 0, nil, false
+	}
+	select {
+	case <-s.exited:
+		return 0, 0, 0, nil, false
+	default:
+	}
+	seq, w, h, pkts := s.videoSince(sinceSeq)
+	return seq, w, h, pkts, true
+}
+
+func (b *bgDisplay) injectTouch(action, x, y int) error {
+	b.mu.Lock()
+	s := b.sess
+	b.mu.Unlock()
+	if s == nil {
+		return errors.New("background display is not running")
+	}
+	return s.injectTouch(action, x, y)
+}
+
+func (b *bgDisplay) resetVideo() error {
+	b.mu.Lock()
+	s := b.sess
+	b.mu.Unlock()
+	if s == nil {
+		return errors.New("background display is not running")
+	}
+	return s.resetVideo()
 }

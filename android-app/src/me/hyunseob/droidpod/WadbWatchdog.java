@@ -104,6 +104,11 @@ final class WadbWatchdog {
             boolean paired = res.optBoolean("paired", false);
             String status = res.optString("status", "");
             boolean connected = "connected".equals(status);
+            JSONObject bg = res.optJSONObject("bg");
+            if (bg != null) {
+                OverlayBubble.update(app, bg.optBoolean("running", false),
+                        bg.optBoolean("recovering", false), bg.optString("package", ""));
+            }
             long now = System.currentTimeMillis();
 
             if (on && !WadbDiscovery.isRunning()) WadbDiscovery.start(app);

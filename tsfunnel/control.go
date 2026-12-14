@@ -337,6 +337,11 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 		Height  int    `json:"height"`
 		DPI     int    `json:"dpi"`
 		Package string `json:"package"`
+		// Floating preview (stage 5).
+		SinceSeq int64 `json:"since_seq"`
+		Action   int   `json:"action"`
+		X        int   `json:"x"`
+		Y        int   `json:"y"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
 		writeControlJSON(w, http.StatusBadRequest, a.wadbResponse(errors.New("invalid_json"), nil))
@@ -344,6 +349,7 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 	}
 	var err error
 	var shellID *string
+	var video map[string]any
 	switch body.Op {
 	case "status":
 	case "on":
@@ -380,6 +386,14 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		err = a.setSecureSettingsGrant(ctx, body.Op == "grant_secure_settings")
 		cancel()
+	case "bg_video":
+		seq, w, h, pkts, running := a.bg.videoSince(body.SinceSeq)
+		video = map[string]any{"seq": seq, "width": w, "height": h,
+			"running": running, "packets": pkts}
+	case "bg_touch":
+		err = a.bg.injectTouch(body.Action, body.X, body.Y)
+	case "bg_reset_video":
+		err = a.bg.resetVideo()
 	case "shell_id":
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		var out string
@@ -396,8 +410,14 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 	st := a.wadb.State()
 	// The op and the resulting state only: never the pairing code, never
 	// shell output.
-	log.Printf("[Control] wadb op=%s ok=%v status=%s", body.Op, err == nil, st.Status)
-	writeControlJSON(w, http.StatusOK, a.wadbResponse(err, shellID))
+	if body.Op != "bg_video" && body.Op != "bg_touch" {
+		log.Printf("[Control] wadb op=%s ok=%v status=%s", body.Op, err == nil, st.Status)
+	}
+	resp := a.wadbResponse(err, shellID)
+	if video != nil {
+		resp["video"] = video
+	}
+	writeControlJSON(w, http.StatusOK, resp)
 }
 
 // wadbResponse is the /control/wadb answer: the state after the op, plus

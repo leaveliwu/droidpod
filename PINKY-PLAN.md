@@ -434,3 +434,31 @@ Implemented and built, awaiting on-device verification:
 - Not yet verified on device: pm grant on MIUI, adb_wifi_enabled write
   + readback, deliberate wireless-debugging off/on drill, overnight
   keepalive, notification deep link landing on the toggle.
+
+## Stage 5 status (2026-12-14, floating capsule + live preview)
+
+Implemented and built, awaiting on-device verification:
+
+- Video 0 KB root cause found: the first scrcpy packet is a session
+  marker (flag bit 63, carrying video size); stage 2/3 treated bit 63
+  as "config" and skipped its payload, desyncing the stream at the
+  first packet. Parser fixed (session/config/keyframe/PTS), unit
+  tested with the exact stream shape. Static-screen-no-frames was not
+  the cause.
+- tsfunnel keeps a video packet ring (8 MiB / 600 packets, sequence
+  numbers, last config retained). The app polls packets over the
+  sealed control link (`bg_video`, ~8/s while expanded; a fresh or
+  behind subscriber gets session + config + latest key frame on).
+  `bg_reset_video` asks scrcpy for a fresh config/key frame on expand.
+- OverlayBubble: capsule over the main screen while the background
+  display runs/recovers ("后台工作中 · <app>"), draggable, tap expands
+  a preview window (MediaCodec H.264 -> SurfaceView), collapse and
+  close-background-display buttons, tap-to-take-over touch injection
+  via scrcpy control messages with an honest MIUI-may-drop warning.
+  Settings switch in the Background screen card; SYSTEM_ALERT_WINDOW
+  guided from the permissions card. Overlay excluded from
+  accessibility (NO_HIDE_DESCENDANTS) so agents do not read/tap it.
+- Verified here: go test incl. packet parser, full APK build.
+- Not yet verified on device: capsule appearance, preview decoding
+  (csd-0 from config packet, surface validity timing), touch
+  injection landing on MIUI background display, video_kb now nonzero.

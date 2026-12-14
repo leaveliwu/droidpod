@@ -1108,6 +1108,23 @@ public class MainActivity extends Activity {
         bgStopButton = button("关闭后台屏幕", false);
         bgStopButton.setOnClickListener(v -> stopBackgroundScreen());
         card.addView(buttonRow(bgTestButton, bgStopButton), topMargin(10));
+        LinearLayout bubbleRow = new LinearLayout(this);
+        bubbleRow.setOrientation(LinearLayout.HORIZONTAL);
+        bubbleRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView bubbleLabel = text("后台悬浮球（点开看画面/接管）", 13, TEXT, true);
+        bubbleRow.addView(bubbleLabel, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Switch bubbleSwitch = new Switch(this);
+        bubbleSwitch.setChecked(OverlayBubble.enabled(this));
+        bubbleSwitch.setOnCheckedChangeListener((v, checked) -> {
+            OverlayBubble.setEnabled(this, checked);
+            if (checked && !Settings.canDrawOverlays(this)) {
+                openDeepLink(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, packageUri()),
+                        "设置 → 应用 → DroidPod → 权限 → 显示悬浮窗");
+            }
+        });
+        bubbleRow.addView(bubbleSwitch);
+        card.addView(bubbleRow, topMargin(12));
 
         wadbDetailText = text("", 12, TEXT_DIM, false);
         wadbDetailText.setLineSpacing(dp(2), 1f);
