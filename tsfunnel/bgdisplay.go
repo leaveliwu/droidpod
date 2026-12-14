@@ -54,6 +54,11 @@ type bgDisplay struct {
 	// launchedAt is when an app last landed on the display; reads within
 	// the launch grace window carry _launch_grace to the app.
 	launchedAt time.Time
+	// want/wantPkg are the desired state (stage 4): a session that dies
+	// on its own (wireless debugging dropped) is reopened with wantPkg
+	// once shell is back; an explicit stop clears want.
+	want    bool
+	wantPkg string
 }
 
 type bgSession struct {
@@ -75,28 +80,48 @@ type bgSession struct {
 }
 
 type bgStatus struct {
-	Running   bool   `json:"running"`
-	DisplayID int    `json:"display_id,omitempty"`
-	Package   string `json:"package,omitempty"`
-	VideoKB   int64  `json:"video_kb,omitempty"`
-	Packets   int64  `json:"packets,omitempty"`
-	StartedAt string `json:"started_at,omitempty"`
-	LastLog   string `json:"last_log,omitempty"`
-	Error     string `json:"error,omitempty"`
+	Running bool `json:"running"`
+	// Recovering: the session died but is wanted; it reopens by itself
+	// once wireless debugging / shell returns.
+	Recovering bool   `json:"recovering,omitempty"`
+	DisplayID  int    `json:"display_id,omitempty"`
+	Package    string `json:"package,omitempty"`
+	VideoKB    int64  `json:"video_kb,omitempty"`
+	Packets    int64  `json:"packets,omitempty"`
+	StartedAt  string `json:"started_at,omitempty"`
+	LastLog    string `json:"last_log,omitempty"`
+	Error      string `json:"error,omitempty"`
 }
 
 func (b *bgDisplay) status() bgStatus {
 	b.mu.Lock()
 	s := b.sess
 	lastErr := b.lastErr
+	want, wantPkg := b.want, b.wantPkg
 	b.mu.Unlock()
 	if s == nil {
-		return bgStatus{Running: false, Error: lastErr}
+		st := bgStatus{Running: false, Error: lastErr}
+		if want {
+			st.Recovering = true
+			st.Package = wantPkg
+			if st.Error == "" {
+				st.Error = "background display interrupted; reopening when wireless debugging returns"
+			}
+		}
+		return st
 	}
 	select {
 	case <-s.exited:
-		return bgStatus{Running: false, DisplayID: s.displayID, Package: s.pkg,
+		st := bgStatus{Running: false, DisplayID: s.displayID, Package: s.pkg,
 			LastLog: s.lastLog(), Error: "scrcpy server exited"}
+		if want {
+			st.Recovering = true
+			if wantPkg != "" {
+				st.Package = wantPkg
+			}
+			st.Error = "background display interrupted (wireless debugging dropped?); reopening automatically when it returns"
+		}
+		return st
 	default:
 	}
 	s.mu.Lock()
@@ -146,6 +171,7 @@ func (b *bgDisplay) start(ctx context.Context, m *wadb.Manager, jarPath string, 
 				}
 				b.mu.Lock()
 				sess.pkg = pkg
+				b.want, b.wantPkg = true, pkg
 				b.launchedAt = time.Now()
 				b.mu.Unlock()
 			}
@@ -240,7 +266,9 @@ func (b *bgDisplay) start(ctx context.Context, m *wadb.Manager, jarPath string, 
 	b.mu.Lock()
 	b.sess = s
 	b.lastErr = ""
+	b.want = true
 	if pkg != "" {
+		b.wantPkg = pkg
 		b.launchedAt = time.Now()
 	}
 	b.mu.Unlock()
@@ -297,6 +325,7 @@ func (b *bgDisplay) stop() bgStatus {
 	b.mu.Lock()
 	s := b.sess
 	b.sess = nil
+	b.want, b.wantPkg = false, ""
 	b.mu.Unlock()
 	if s != nil {
 		s.close()
@@ -508,4 +537,12 @@ func (s *bgSession) startApp(ctx context.Context, pkg string) error {
 		return fmt.Errorf("%s landed on display %d, not the background display %d", pkg, d, s.displayID)
 	}
 	return nil
+}
+
+// desired reports whether a background session is wanted (it was running
+// and nobody stopped it) and which app to restore.
+func (b *bgDisplay) desired() (bool, string) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.want, b.wantPkg
 }

@@ -36,9 +36,13 @@ import (
 
 // Manager keeps the app's one connection to its own phone's adbd: whether
 // the person turned the feature on, whether the app's key is paired, the
-// port Wireless debugging listens on, and the connection itself, opened
-// when a task needs it and closed when the person turns the feature off.
-// It never turns Wireless debugging on: when the connection cannot be
+// port Wireless debugging listens on, and the connection itself. While
+// the feature is on and paired, a keepalive loop holds the connection
+// open and heartbeats it (stage 4 hardening: an idle connection is what
+// MIUI and the wireless-debugging inactivity watchdog drop first), and
+// reconnects on its own when the port comes back. Turning the feature
+// off drops the connection and stops the loop at once. The manager never
+// turns Wireless debugging on itself: when the connection cannot be
 // made, State says what the person has to do. It only ever dials
 // 127.0.0.1, the phone it runs on.
 type Manager struct {
@@ -51,7 +55,21 @@ type Manager struct {
 	conn     *Conn
 	lastErr  error
 	dialHook func(ctx context.Context, addr string, key *Key) (*Conn, error)
+
+	// Keepalive loop (stage 4). heartbeatEvery is a field so tests can
+	// shorten it; kaStop is non-nil while the loop runs.
+	heartbeatEvery time.Duration
+	kaStop         chan struct{}
+	kaWake         chan struct{}
+	heartbeats     int
+	lastHeartbeat  time.Time
 }
+
+// heartbeatInterval is how often the keepalive loop proves the shell
+// connection is alive with a lightweight command. Wireless debugging
+// has an inactivity watchdog and MIUI kills idle background
+// connections; 45 s stays well under both without costing anything.
+const heartbeatInterval = 45 * time.Second
 
 // config is what the manager keeps between runs, next to the key.
 type config struct {
@@ -84,15 +102,24 @@ type State struct {
 	Status Status `json:"status"`
 	Port   int    `json:"port,omitempty"`
 	Error  string `json:"error,omitempty"`
+	// Heartbeats counts successful keepalive commands since this
+	// process started; LastHeartbeat is the latest one (unix seconds).
+	Heartbeats    int   `json:"heartbeats,omitempty"`
+	LastHeartbeat int64 `json:"last_heartbeat,omitempty"`
 }
 
 // NewManager loads the manager's settings from dir; the key is made when
 // the person first pairs.
 func NewManager(dir, name string) *Manager {
-	m := &Manager{dir: dir, name: name, dialHook: Dial}
+	m := &Manager{dir: dir, name: name, dialHook: Dial, heartbeatEvery: heartbeatInterval}
 	if b, err := os.ReadFile(filepath.Join(dir, configFile)); err == nil {
 		_ = json.Unmarshal(b, &m.cfg)
 	}
+	// The feature was left on across a process restart: resume holding
+	// the connection without waiting for a task to need it.
+	m.mu.Lock()
+	m.startKeepaliveLocked()
+	m.mu.Unlock()
 	return m
 }
 
@@ -116,7 +143,11 @@ func (m *Manager) State() State {
 }
 
 func (m *Manager) stateLocked() State {
-	s := State{On: m.cfg.On, Paired: m.cfg.Paired, Port: m.cfg.Port}
+	s := State{On: m.cfg.On, Paired: m.cfg.Paired, Port: m.cfg.Port,
+		Heartbeats: m.heartbeats}
+	if !m.lastHeartbeat.IsZero() {
+		s.LastHeartbeat = m.lastHeartbeat.Unix()
+	}
 	switch {
 	case !m.cfg.On:
 		s.Status = StatusOff
@@ -157,6 +188,9 @@ func (m *Manager) SetOn(on bool) error {
 	if !on {
 		c, m.conn = m.conn, nil
 		m.lastErr = nil
+		m.stopKeepaliveLocked()
+	} else {
+		m.startKeepaliveLocked()
 	}
 	m.mu.Unlock()
 	if c != nil {
@@ -173,6 +207,7 @@ func (m *Manager) Forget() error {
 	c := m.conn
 	m.conn, m.key, m.lastErr = nil, nil, nil
 	m.cfg.Paired, m.cfg.GUID = false, ""
+	m.stopKeepaliveLocked()
 	err := errors.Join(RemoveKey(m.dir), m.saveLocked())
 	m.mu.Unlock()
 	if c != nil {
@@ -200,6 +235,12 @@ func (m *Manager) SetPort(port int) error {
 	}
 	m.lastErr = nil
 	err := m.saveLocked()
+	if port != 0 {
+		// The port (re)appeared: reconnect now, not at the next
+		// heartbeat tick, so recovery feels instant.
+		m.startKeepaliveLocked()
+		m.wakeKeepaliveLocked()
+	}
 	m.mu.Unlock()
 	if c != nil {
 		c.Close()
@@ -243,6 +284,7 @@ func (m *Manager) Pair(ctx context.Context, port int, code string) error {
 	m.cfg.On, m.cfg.Paired, m.cfg.GUID = true, true, guid
 	m.lastErr = nil
 	err = m.saveLocked()
+	m.startKeepaliveLocked()
 	m.mu.Unlock()
 	return err
 }
@@ -357,11 +399,91 @@ func (m *Manager) watch(c *Conn) {
 	m.mu.Unlock()
 }
 
-// Close drops the connection, keeping the settings and the pairing.
+// startKeepaliveLocked starts the heartbeat loop when the feature is on
+// and paired. Caller holds mu. Idempotent.
+func (m *Manager) startKeepaliveLocked() {
+	if !m.cfg.On || !m.cfg.Paired || m.kaStop != nil {
+		return
+	}
+	stop := make(chan struct{})
+	wake := make(chan struct{}, 1)
+	m.kaStop, m.kaWake = stop, wake
+	go m.keepalive(stop, wake)
+}
+
+// stopKeepaliveLocked ends the heartbeat loop. Caller holds mu.
+func (m *Manager) stopKeepaliveLocked() {
+	if m.kaStop != nil {
+		close(m.kaStop)
+		m.kaStop, m.kaWake = nil, nil
+	}
+}
+
+// wakeKeepaliveLocked asks the loop for an immediate heartbeat (the
+// port just reappeared). Caller holds mu.
+func (m *Manager) wakeKeepaliveLocked() {
+	if m.kaWake != nil {
+		select {
+		case m.kaWake <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// keepalive holds the shell connection open while the feature is on:
+// one lightweight shell command per interval, connecting first when
+// there is no connection. A failed heartbeat is recorded by connect /
+// watch in lastErr and retried next tick (or at once when SetPort wakes
+// the loop); the loop never spins faster than the interval on failure.
+func (m *Manager) keepalive(stop, wake chan struct{}) {
+	defer func() {
+		m.mu.Lock()
+		if m.kaStop == stop {
+			m.kaStop, m.kaWake = nil, nil
+		}
+		m.mu.Unlock()
+	}()
+	every := m.heartbeatEvery
+	if every <= 0 {
+		every = heartbeatInterval
+	}
+	// First beat at once: turning the feature on (or the process
+	// restarting with it on) should connect immediately, not in 45 s.
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		select {
+		case <-stop:
+			return
+		case <-wake:
+		case <-timer.C:
+		}
+		m.mu.Lock()
+		on, paired := m.cfg.On, m.cfg.Paired
+		m.mu.Unlock()
+		if !on || !paired {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), dialWait+5*time.Second)
+		_, err := m.Shell(ctx, "true")
+		cancel()
+		if err == nil {
+			m.mu.Lock()
+			m.heartbeats++
+			m.lastHeartbeat = time.Now()
+			m.mu.Unlock()
+		}
+		timer.Reset(every)
+	}
+}
+
+// Close drops the connection and stops the keepalive loop, keeping the
+// settings and the pairing.
 func (m *Manager) Close() {
 	m.mu.Lock()
 	c := m.conn
 	m.conn = nil
+	m.stopKeepaliveLocked()
 	m.mu.Unlock()
 	if c != nil {
 		c.Close()

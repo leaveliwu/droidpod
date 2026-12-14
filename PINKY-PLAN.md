@@ -387,3 +387,50 @@ Implemented and built, awaiting on-device verification:
 ## 阶段 3 真机结果（2026-12-14 21:27，用户截图）
 
 自检通过：后台屏 display 6 计算器 123×456 = 56088，主屏未被占用。无障碍读到 47 个节点。MCP 工具 display:"background" 待 Muse 重新配对后实测（旧 Tailscale 节点已失效，公网入口空回复，需 fork 新节点 MCP 地址）。
+
+## Stage 4 status (2026-12-14, hardening + Mika auto-reenable)
+
+Implemented and built, awaiting on-device verification:
+
+- Keepalive: while Background screen is on and paired, tsfunnel holds
+  the wadb connection and heartbeats it every 45 s (`shell:true`),
+  connecting proactively and reconnecting at once when the port
+  reappears (SetPort wakes the loop). Off/forget/revoke stop it and
+  drop the connection immediately. `phone_status` background_display
+  and the control state carry heartbeat counts.
+- Self-recovery: bgDisplay remembers the desired session + app; a
+  supervisor (bgrecover.go) reopens the display and restores the app
+  once shell returns, with 5 s → 60 s backoff. Status reports
+  `recovering` instead of a bare failure.
+- Mika's WRITE_SECURE_SETTINGS: manifest declares it; after pairing
+  (or from the permissions card) shell runs
+  `pm grant me.hyunseob.droidpod android.permission.WRITE_SECURE_SETTINGS`
+  and verifies via dumpsys. A Java watchdog in BridgeService polls
+  status every 10 s: on drop it writes `adb_wifi_enabled=1` and reads
+  it back (MIUI refusal is reported, never hidden), waits for the
+  port, and notifies only when auto-recovery fails (deep link to the
+  wireless-debugging toggle) or succeeds. Revoke in the permissions
+  card sets an opt-out so it is not auto-granted again. This is the
+  deliberate divergence from Pinky, which leaves the switch to the
+  person; the fork owner chose Mika's behaviour, and the settings card
+  says so plainly with a revoke button.
+- Permissions card: accessibility, notification access, battery
+  exemption, overlay, notifications, wireless debugging, developer
+  options, WRITE_SECURE_SETTINGS — live state, purpose, and a button
+  deep-linking straight to each switch (package-scoped intents /
+  fragment-args where Android allows), falling back to App info plus
+  the text path on MIUI. The Background screen status line names what
+  is missing and where to open it.
+- Small fixes from TEST-REPORT-20261214: app-name aliases
+  （备忘录→笔记， 图库/照片→相册， …) with candidates on app_not_found;
+  launchable-app list cached 10 min (was ~5 s per list_apps);
+  MIUI Security Center interception reported as
+  `permission_intercepted` with grant guidance, main and background.
+- Verified here: go vet, go test ./... incl. -race wadb keepalive test
+  (heartbeat, port-loss, auto-reconnect, off stops), recovery policy
+  tests, WadbRecovery JVM test (14 checks), full APK build
+  (23,935,484 bytes). android-app/test.sh still fails at the
+  pre-existing LocalLink JVM timeout in this environment.
+- Not yet verified on device: pm grant on MIUI, adb_wifi_enabled write
+  + readback, deliberate wireless-debugging off/on drill, overnight
+  keepalive, notification deep link landing on the toggle.

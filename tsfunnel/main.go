@@ -360,6 +360,9 @@ func main() {
 	// storage), next to the tsnet state rather than inside it. Nothing
 	// connects until the person turns the feature on and pairs.
 	app.wadb = wadb.NewManager(filepath.Join(os.Getenv("HOME"), "wadb"), "DroidPod")
+	// Stage 4: reopen the background display by itself after wireless
+	// debugging drops and returns.
+	app.startBgRecovery()
 	// The app passes the persisted kill-switch state, so a restart of this
 	// process never silently resumes a paused server.
 	app.setPaused(os.Getenv("DROIDPOD_PAUSED") == "1")

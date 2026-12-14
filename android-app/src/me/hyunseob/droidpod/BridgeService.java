@@ -197,6 +197,9 @@ public class BridgeService extends Service {
             ControlClient.syncControl(getApplicationContext());
         }, 1, 5, TimeUnit.MINUTES);
         refreshAlertNotification(this);
+        // Stage 4: wireless-debugging drop detection, auto-reenable and
+        // recovery notifications, even while the app UI is closed.
+        WadbWatchdog.start(this);
     }
 
     private void registerPowerReceivers() {

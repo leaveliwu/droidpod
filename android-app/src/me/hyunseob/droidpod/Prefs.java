@@ -41,6 +41,10 @@ final class Prefs {
     /** Set by MainActivity once the initial 5-step setup has completed at least once. */
     public static final String KEY_SETUP_COMPLETED = "setup_completed_once";
     static final String KEY_LAST_EXIT_TS = "last_seen_exit_ts";
+    /** Person revoked WRITE_SECURE_SETTINGS in settings: do not auto-grant again. */
+    public static final String KEY_SECURE_SETTINGS_OPT_OUT = "secure_settings_opt_out";
+    /** Floating bubble over the main screen while the background display works (stage 5). */
+    public static final String KEY_OVERLAY_BUBBLE = "overlay_bubble";
     private static volatile Pattern pairingCodePattern;
     /** The saved webhook URL and signing secret, blanked out of DroidPod's own screen like the code. */
     private static volatile String[] webhookRedactions = new String[0];

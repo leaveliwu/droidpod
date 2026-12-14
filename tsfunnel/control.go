@@ -371,6 +371,15 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 	case "bg_stop":
 		a.bg.stop()
 	case "bg_status":
+	case "grant_secure_settings", "revoke_secure_settings":
+		// Mika's approach (stage 4): after pairing, shell grants the app
+		// WRITE_SECURE_SETTINGS so it can re-enable wireless debugging
+		// itself when the system turns it off. The settings card shows
+		// this authorization and offers revoke; revoking goes through
+		// shell too, so it needs the connection up.
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		err = a.setSecureSettingsGrant(ctx, body.Op == "grant_secure_settings")
+		cancel()
 	case "shell_id":
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		var out string
@@ -453,4 +462,37 @@ func (a *App) serveControl(addr string) {
 		lastErr = ""
 		time.Sleep(time.Second)
 	}
+}
+
+// secureSettingsPermission is what lets the app write adb_wifi_enabled
+// back to 1 after the system turns wireless debugging off.
+const secureSettingsPermission = "android.permission.WRITE_SECURE_SETTINGS"
+const appPackage = "me.hyunseob.droidpod"
+
+// setSecureSettingsGrant grants or revokes WRITE_SECURE_SETTINGS for
+// this app through the wadb shell connection, then verifies the result
+// from dumpsys instead of trusting pm's silence.
+func (a *App) setSecureSettingsGrant(ctx context.Context, grant bool) error {
+	verb := "revoke"
+	if grant {
+		verb = "grant"
+	}
+	out, err := a.wadb.Shell(ctx, "pm "+verb+" "+appPackage+" "+secureSettingsPermission)
+	if err != nil {
+		return err
+	}
+	if strings.Contains(out, "Exception") || strings.Contains(out, "Error") {
+		return errors.New("pm " + verb + " failed: " + strings.TrimSpace(out))
+	}
+	dump, err := a.wadb.Shell(ctx, "dumpsys package "+appPackage+" | grep -i WRITE_SECURE_SETTINGS")
+	if err != nil {
+		return err
+	}
+	granted := strings.Contains(dump, "granted=true")
+	if granted != grant {
+		return errors.New("pm " + verb + " did not take effect (dumpsys: " +
+			strings.TrimSpace(dump) + ")")
+	}
+	log.Printf("[Control] WRITE_SECURE_SETTINGS grant=%v verified", grant)
+	return nil
 }

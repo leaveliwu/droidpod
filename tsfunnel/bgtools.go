@@ -136,6 +136,20 @@ func (a *App) openAppBackground(ctx context.Context, args map[string]any, caller
 				out["launched"] = w.Matched
 				if len(w.Screen) > 0 {
 					out["screen"] = w.Screen
+					// MIUI permission prompts land in Security Center
+					// instead of the target app (Gallery, 2026-12-14):
+					// say so plainly instead of a bare launched=false.
+					var scr struct {
+						Package string `json:"package"`
+					}
+					if !w.Matched && json.Unmarshal(w.Screen, &scr) == nil &&
+						(scr.Package == "com.miui.securitycenter" ||
+							scr.Package == "com.lbe.security.miui") {
+						out["error_code"] = "permission_intercepted"
+						out["error"] = "MIUI Security Center intercepted the launch of " +
+							resolved.Package + " (permission prompt on the background display). " +
+							"Open it once on the main screen and grant the permission, then retry."
+					}
 				}
 			}
 		}
@@ -164,6 +178,9 @@ func (a *App) injectBackgroundDisplay(raw json.RawMessage) json.RawMessage {
 	}
 	st := a.bg.status()
 	bg := map[string]any{"running": st.Running}
+	if st.Recovering {
+		bg["recovering"] = true
+	}
 	if st.DisplayID != 0 {
 		bg["display_id"] = st.DisplayID
 	}

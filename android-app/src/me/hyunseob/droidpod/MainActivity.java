@@ -102,6 +102,7 @@ public class MainActivity extends Activity {
             // The client count lives in tsfunnel; ask for it every few seconds.
             if (refreshTick++ % 3 == 0) ControlClient.pollControl(MainActivity.this);
             if (wadbTick++ % 3 == 1) pollWadbStatus();
+            refreshPermissionStatuses();
             updateUi();
             handler.postDelayed(this, 1000);
         }
@@ -193,6 +194,10 @@ public class MainActivity extends Activity {
     private boolean wadbPollBusy;
     private boolean wadbToggleBusy;
     private boolean wadbSwitchSyncing;
+    // Permissions card status lines, keyed by permission id.
+    private final java.util.Map<String, TextView> permStatusTexts = new java.util.HashMap<>();
+    private TextView permDetailText;
+    private String lastWadbStatus = "";
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -806,6 +811,7 @@ public class MainActivity extends Activity {
         spikeCard.addView(spikeResult, topMargin(10));
         container.addView(spikeCard, topMargin(14));
 
+        container.addView(buildPermissionsCard(), topMargin(14));
         container.addView(buildWadbCard(), topMargin(14));
 
         // 4) Version & security footer
@@ -815,6 +821,205 @@ public class MainActivity extends Activity {
         container.addView(footer, topMargin(20));
 
         return container;
+    }
+
+
+    // ---- Permissions card --------------------------------------------------
+    // Every permission the background features need, its live state, what
+    // it is for, and a button that deep-links straight to that switch
+    // (package-scoped where Android allows). MIUI sometimes ignores the
+    // deep link; then we fall back to App info and show the text path.
+
+    private LinearLayout buildPermissionsCard() {
+        LinearLayout card = card();
+        card.addView(text("权限清单", 16, TEXT, true));
+        TextView desc = text("后台屏幕和悬浮窗需要的权限都在这里。点按钮直达对应开关，"
+                + "不用自己翻菜单；跳不过去时会自动打开应用详情，并显示文字路径。",
+                12, TEXT_DIM, false);
+        desc.setLineSpacing(dp(2), 1f);
+        card.addView(desc, topMargin(4));
+
+        addPermRow(card, "accessibility", "无障碍",
+                "读界面、点击、打字。后台屏操作全靠它。",
+                "去开启", v -> openDeepLink(accessibilityIntent(),
+                        "设置 → 更多设置 → 无障碍 → 已下载的应用 → DroidPod Accessibility"));
+        addPermRow(card, "listener", "通知读取",
+                "读通知、通知快捷回复。",
+                "去开启", v -> openDeepLink(notificationListenerIntent(),
+                        "设置 → 应用 → 权限管理 → 通知读取 → DroidPod Notifications"));
+        addPermRow(card, "battery", "电池优化豁免",
+                "防止 MIUI 后台杀掉 DroidPod（昨晚掉线就是它）。",
+                "去开启", v -> openDeepLink(
+                        new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, packageUri()),
+                        "设置 → 应用 → DroidPod → 省电策略 → 无限制"));
+        addPermRow(card, "overlay", "悬浮窗",
+                "后台工作时在主屏显示悬浮球/小窗（阶段 5）。",
+                "去开启", v -> openDeepLink(
+                        new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, packageUri()),
+                        "设置 → 应用 → DroidPod → 权限 → 显示悬浮窗"));
+        addPermRow(card, "notifications", "通知权限",
+                "掉线/恢复/需接管时通知你。",
+                "去开启", v -> openDeepLink(appNotificationIntent(),
+                        "设置 → 应用 → DroidPod → 通知管理 → 允许通知"));
+        addPermRow(card, "wireless", "无线调试",
+                "后台虚拟屏的 shell 通道。被系统关掉时 DroidPod 会自动重开（见下）。",
+                "去开启", v -> openDeepLink(WadbWatchdog.wirelessDebuggingIntent(),
+                        "设置 → 更多设置 → 开发者选项 → 无线调试"));
+        addPermRow(card, "dev", "开发者选项",
+                "无线调试的入口开关。",
+                "去开启", v -> openDeepLink(
+                        new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+                        "设置 → 我的设备 → 全部参数 → 连点 MIUI 版本 7 次，再到 更多设置 → 开发者选项"));
+        // WRITE_SECURE_SETTINGS: shell-granted, shown and revocable here.
+        addPermRow(card, "secure", "修改系统设置（自动重开无线调试）",
+                "配对后由 shell 自动授予。无线调试被系统关掉时，DroidPod 用它写回"
+                        + " adb_wifi_enabled=1 自动恢复。撤销后需手动重开无线调试。",
+                "授予", v -> setSecureSettingsGrant(true));
+        Button revoke = button("撤销「修改系统设置」", false);
+        revoke.setOnClickListener(v -> setSecureSettingsGrant(false));
+        card.addView(revoke, topMargin(8));
+
+        permDetailText = text("", 12, TEXT_DIM, false);
+        permDetailText.setLineSpacing(dp(2), 1f);
+        permDetailText.setTextIsSelectable(true);
+        card.addView(permDetailText, topMargin(10));
+        refreshPermissionStatuses();
+        return card;
+    }
+
+    private void addPermRow(LinearLayout card, String id, String title, String purpose,
+                            String action, View.OnClickListener click) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        TextView head = text(title, 13, TEXT, true);
+        TextView status = text("状态：…", 12, TEXT_DIM, false);
+        TextView why = text(purpose, 12, TEXT_DIM, false);
+        why.setLineSpacing(dp(2), 1f);
+        texts.addView(head);
+        texts.addView(status);
+        texts.addView(why);
+        permStatusTexts.put(id, status);
+        row.addView(texts, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button b = button(action, false);
+        b.setOnClickListener(click);
+        row.addView(b);
+        card.addView(row, topMargin(12));
+    }
+
+    private Intent accessibilityIntent() {
+        Intent i = new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS);
+        String component = new android.content.ComponentName(
+                getPackageName(), PhoneAccessibilityService.class.getName()).flattenToString();
+        i.putExtra(":settings:fragment_args_key", component);
+        Bundle args = new Bundle();
+        args.putString(":settings:fragment_args_key", component);
+        i.putExtra(":settings:show_fragment_args", args);
+        return i;
+    }
+
+    private Intent notificationListenerIntent() {
+        Intent i = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
+        String component = new android.content.ComponentName(
+                getPackageName(), NotificationBridgeService.class.getName()).flattenToString();
+        i.putExtra(":settings:fragment_args_key", component);
+        Bundle args = new Bundle();
+        args.putString(":settings:fragment_args_key", component);
+        i.putExtra(":settings:show_fragment_args", args);
+        return i;
+    }
+
+    private Intent appNotificationIntent() {
+        Intent i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+        i.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+        return i;
+    }
+
+    /** Deep link first; on failure, App info plus the text path to follow. */
+    private void openDeepLink(Intent intent, String textPath) {
+        try {
+            startActivity(intent);
+        } catch (RuntimeException e) {
+            if (permDetailText != null) {
+                permDetailText.setText("直达失败，已打开应用详情。手动路径：" + textPath);
+            }
+            open(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri()), null);
+        }
+    }
+
+    private void setSecureSettingsGrant(boolean grant) {
+        if (!grant) WadbWatchdog.setSecureSettingsOptOut(this, true);
+        if (grant) WadbWatchdog.setSecureSettingsOptOut(this, false);
+        if (permDetailText != null) {
+            permDetailText.setText(grant ? "正在通过 shell 授予…" : "正在通过 shell 撤销…");
+        }
+        new Thread(() -> {
+            boolean ok = WadbWatchdog.requestGrant(this, grant);
+            runOnUiThread(() -> {
+                if (permDetailText != null) permDetailText.setText(WadbWatchdog.lastEvent);
+                refreshPermissionStatuses();
+                pollWadbStatus();
+            });
+        }, "secure-settings-grant").start();
+    }
+
+    private void refreshPermissionStatuses() {
+        if (permStatusTexts.isEmpty()) return;
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        setPermStatus("accessibility", PhoneAccessibilityService.instance != null);
+        setPermStatus("listener", NotificationBridgeService.instance != null);
+        setPermStatus("battery",
+                pm != null && pm.isIgnoringBatteryOptimizations(getPackageName()));
+        setPermStatus("overlay", Settings.canDrawOverlays(this));
+        setPermStatus("notifications", notificationsAllowed());
+        setPermStatus("dev", Settings.Global.getInt(getContentResolver(),
+                Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1);
+        TextView wireless = permStatusTexts.get("wireless");
+        if (wireless != null) {
+            String label = "connected".equals(lastWadbStatus) ? "已连接"
+                    : "no_port".equals(lastWadbStatus) ? "未开（会自动重开）"
+                    : lastWadbStatus.isEmpty() ? "未知" : wadbStatusLabel(lastWadbStatus);
+            setText(wireless, "状态：" + label
+                    + "（系统开关 adb_wifi_enabled="
+                    + WadbWatchdog.wirelessDebuggingSetting(this) + "）");
+        }
+        TextView secure = permStatusTexts.get("secure");
+        if (secure != null) {
+            boolean granted = WadbWatchdog.secureSettingsGranted(this);
+            setText(secure, "状态：" + (granted ? "已授予（shell 自动授予）"
+                    : WadbWatchdog.secureSettingsOptOut(this)
+                            ? "未授予（你已撤销，不会自动再授）"
+                            : "未授予（配对连接后自动授予）"));
+        }
+    }
+
+    private void setPermStatus(String id, boolean ok) {
+        TextView t = permStatusTexts.get(id);
+        if (t != null) setText(t, "状态：" + (ok ? "已开" : "未开，点右侧按钮去开"));
+    }
+
+    /** What the background feature is missing, for the status line. */
+    private String missingPermissionsHint(JSONObject res) {
+        if (!res.optBoolean("on", false)) return "";
+        java.util.List<String> missing = new java.util.ArrayList<>();
+        if (PhoneAccessibilityService.instance == null) missing.add("无障碍（权限清单）");
+        PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+        if (pm == null || !pm.isIgnoringBatteryOptimizations(getPackageName())) {
+            missing.add("电池优化豁免（权限清单）");
+        }
+        if (!notificationsAllowed()) missing.add("通知权限（权限清单）");
+        if ("no_port".equals(res.optString("status", ""))) {
+            missing.add(WadbWatchdog.secureSettingsGranted(this)
+                    ? "无线调试（正在自动重开）" : "无线调试（点「打开无线调试」）");
+        }
+        if (res.optBoolean("paired", false) && !WadbWatchdog.secureSettingsGranted(this)
+                && !WadbWatchdog.secureSettingsOptOut(this)) {
+            missing.add("修改系统设置（连接后自动授予）");
+        }
+        return String.join("、", missing);
     }
 
     // ---- Background screen (wireless debugging) card ----------------------
@@ -831,7 +1036,9 @@ public class MainActivity extends Activity {
                 + "把应用放到一块后台虚拟屏幕上操作，不占用你正在看的屏幕。"
                 + "shell 权限远超普通应用：能启动应用、注入点击和输入、读取界面。"
                 + "只在你信任已连接的客户端时开启。默认关闭；配对只需一次，"
-                + "「忘记配对」可撤销。重启或关掉无线调试后，要重新打开无线调试开关，"
+                + "「忘记配对」可撤销。配对后 DroidPod 会用 shell 给自己授予"
+                + "「修改系统设置」权限（下方权限清单可撤销）：无线调试被系统关掉时"
+                + "自动重新打开、重连并恢复后台屏幕，不用你管；自动恢复失败才会通知你。"
                 + "端口变化 DroidPod 会自动发现，不用重新配对。",
                 12, TEXT_DIM, false);
         desc.setLineSpacing(dp(2), 1f);
@@ -969,7 +1176,10 @@ public class MainActivity extends Activity {
     private void applyWadbStatus(JSONObject res) {
         if (wadbStatusText == null) return;
         String status = res.optString("status", "");
+        lastWadbStatus = status;
         StringBuilder line = new StringBuilder("状态：").append(wadbStatusLabel(status));
+        String missing = missingPermissionsHint(res);
+        if (!missing.isEmpty()) line.append(" · 缺：").append(missing);
         if (res.optBoolean("paired", false)) line.append(" · 已配对");
         int port = res.optInt("port", 0);
         if (port > 0) line.append(" · 端口 ").append(port);

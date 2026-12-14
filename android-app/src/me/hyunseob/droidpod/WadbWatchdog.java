@@ -1,0 +1,279 @@
+package me.hyunseob.droidpod;
+
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.os.Build;
+import android.os.Bundle;
+import android.provider.Settings;
+import android.util.Log;
+import org.json.JSONObject;
+
+/**
+ * Stage 4 hardening watchdog, run by BridgeService for the life of the
+ * process (the settings card only polls while it is on screen).
+ *
+ * Every few seconds it reads /control/wadb status and applies
+ * WadbRecovery's policy:
+ * - connected but WRITE_SECURE_SETTINGS missing: ask tsfunnel to grant
+ *   it through shell (Mika's approach), unless the person revoked it;
+ * - wireless debugging dropped: write adb_wifi_enabled=1 back (verified
+ *   by reading it back; MIUI may refuse, which is reported, not hidden),
+ *   wait for the port to reappear, and let tsfunnel reconnect and reopen
+ *   the background display;
+ * - auto-recovery impossible or too slow: one notification with a deep
+ *   link straight to the wireless-debugging toggle;
+ * - recovered: one notification, and the manual one is cancelled.
+ *
+ * It also keeps NSD discovery running whenever the feature is on, even
+ * if the settings screen was never opened after a process restart.
+ */
+final class WadbWatchdog {
+    private static final String TAG = "WadbWatchdog";
+    static final String SECURE_SETTINGS_PERMISSION =
+            "android.permission.WRITE_SECURE_SETTINGS";
+    private static final int NOTIF_ID = 3;
+    private static final long POLL_MS = 10_000;
+
+    private static volatile boolean started;
+    /** Latest human-readable recovery event, shown on the settings card. */
+    static volatile String lastEvent = "";
+
+    private WadbWatchdog() {
+    }
+
+    static boolean secureSettingsGranted(Context ctx) {
+        return ctx.checkSelfPermission(SECURE_SETTINGS_PERMISSION)
+                == PackageManager.PERMISSION_GRANTED;
+    }
+
+    static boolean secureSettingsOptOut(Context ctx) {
+        return ctx.getSharedPreferences(Prefs.PREFS, Context.MODE_PRIVATE)
+                .getBoolean(Prefs.KEY_SECURE_SETTINGS_OPT_OUT, false);
+    }
+
+    static void setSecureSettingsOptOut(Context ctx, boolean optOut) {
+        ctx.getSharedPreferences(Prefs.PREFS, Context.MODE_PRIVATE).edit()
+                .putBoolean(Prefs.KEY_SECURE_SETTINGS_OPT_OUT, optOut).apply();
+    }
+
+    /** Deep link to the wireless-debugging toggle inside Developer options. */
+    static Intent wirelessDebuggingIntent() {
+        Intent i = new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
+        i.putExtra(":settings:fragment_args_key", "toggle_adb_wireless");
+        Bundle args = new Bundle();
+        args.putString(":settings:fragment_args_key", "toggle_adb_wireless");
+        i.putExtra(":settings:show_fragment_args", args);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        return i;
+    }
+
+    static synchronized void start(Context ctx) {
+        if (started) return;
+        started = true;
+        Context app = ctx.getApplicationContext();
+        Thread t = new Thread(() -> loop(app), "wadb-watchdog");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static void loop(Context app) {
+        boolean wasConnected = false;
+        long dropAt = -1;
+        long reenableAt = -1;
+        boolean notifiedManual = false;
+        boolean grantTriedThisEpisode = false;
+        while (true) {
+            try {
+                Thread.sleep(POLL_MS);
+            } catch (InterruptedException e) {
+                return;
+            }
+            JSONObject res;
+            try {
+                res = ControlClient.controlCall("POST", "/control/wadb",
+                        new JSONObject().put("op", "status"), 4000);
+            } catch (Exception e) {
+                continue; // tsfunnel restarting; next poll retries
+            }
+            if (res == null || res.optInt("http_status", 0) != 200) continue;
+            boolean on = res.optBoolean("on", false);
+            boolean paired = res.optBoolean("paired", false);
+            String status = res.optString("status", "");
+            boolean connected = "connected".equals(status);
+            long now = System.currentTimeMillis();
+
+            if (on && !WadbDiscovery.isRunning()) WadbDiscovery.start(app);
+            if (!on) {
+                wasConnected = false;
+                dropAt = -1;
+                reenableAt = -1;
+                notifiedManual = false;
+                grantTriedThisEpisode = false;
+                cancelNotification(app);
+                continue;
+            }
+            if (connected && !wasConnected && dropAt >= 0) {
+                // Recovered: handled by decide() below via dropAge.
+            } else if (!connected && wasConnected) {
+                dropAt = now;
+                reenableAt = -1;
+                notifiedManual = false;
+                Log.w(TAG, "wireless debugging connection lost, status=" + status);
+            }
+            wasConnected = connected;
+
+            boolean granted = secureSettingsGranted(app);
+            WadbRecovery.Action action = WadbRecovery.decide(
+                    on, paired, connected, granted, secureSettingsOptOut(app),
+                    dropAt < 0 ? -1 : now - dropAt,
+                    reenableAt < 0 ? -1 : now - reenableAt,
+                    notifiedManual);
+            switch (action) {
+                case GRANT:
+                    if (!grantTriedThisEpisode) {
+                        grantTriedThisEpisode = true;
+                        requestGrant(app, true);
+                    }
+                    break;
+                case REENABLE:
+                    reenableAt = now;
+                    if (reenableWirelessDebugging(app)) {
+                        lastEvent = "无线调试被系统关闭，已自动重新打开，等待端口恢复…";
+                    } else {
+                        lastEvent = "无线调试被系统关闭，自动重开失败（系统拒绝写入设置），"
+                                + "请点「打开无线调试」手动打开。";
+                        if (dropAt >= 0 && !notifiedManual) {
+                            notifiedManual = true;
+                            notifyManual(app);
+                        }
+                    }
+                    break;
+                case NOTIFY_MANUAL:
+                    notifiedManual = true;
+                    lastEvent = "后台屏幕已断开：无线调试已关闭，自动恢复未成功，"
+                            + "请点「打开无线调试」手动打开。";
+                    notifyManual(app);
+                    break;
+                case NOTIFY_RECOVERED:
+                    dropAt = -1;
+                    reenableAt = -1;
+                    notifiedManual = false;
+                    grantTriedThisEpisode = false;
+                    lastEvent = "无线调试已恢复，后台屏幕自动重开中。";
+                    notifyRecovered(app);
+                    break;
+                default:
+                    break;
+            }
+            if (connected) grantTriedThisEpisode = grantTriedThisEpisode && !granted;
+        }
+    }
+
+    /** Asks tsfunnel to pm grant/revoke WRITE_SECURE_SETTINGS via shell. */
+    static boolean requestGrant(Context app, boolean grant) {
+        try {
+            JSONObject res = ControlClient.controlCall("POST", "/control/wadb",
+                    new JSONObject().put("op", grant
+                            ? "grant_secure_settings" : "revoke_secure_settings"), 15000);
+            boolean ok = res != null && res.optInt("http_status", 0) == 200
+                    && res.optBoolean("ok", false);
+            boolean held = secureSettingsGranted(app);
+            if (grant) {
+                lastEvent = ok && held
+                        ? "已通过 shell 授予「修改系统设置」权限，无线调试被关时可自动重开。"
+                        : "授予「修改系统设置」权限失败："
+                                + (res == null ? "本机服务未响应" : res.optString("error", "未知错误"))
+                                + "。无线调试被关时需要手动重开。";
+            } else {
+                lastEvent = ok && !held
+                        ? "已撤销「修改系统设置」权限，无线调试被关时需手动重开。"
+                        : "撤销权限失败："
+                                + (res == null ? "本机服务未响应" : res.optString("error", "未知错误"));
+            }
+            Log.i(TAG, "secure settings grant=" + grant + " ok=" + ok + " held=" + held);
+            return ok && held == grant;
+        } catch (Exception e) {
+            lastEvent = (grant ? "授予" : "撤销") + "「修改系统设置」权限失败：连不上本机服务。";
+            return false;
+        }
+    }
+
+    /**
+     * Writes adb_wifi_enabled=1 and reads it back. Returns false when the
+     * write is refused (no permission, or MIUI intercepting it) so the
+     * caller can tell the person instead of pretending recovery.
+     */
+    static boolean reenableWirelessDebugging(Context app) {
+        try {
+            boolean wrote = Settings.Global.putInt(
+                    app.getContentResolver(), "adb_wifi_enabled", 1);
+            int readBack = Settings.Global.getInt(
+                    app.getContentResolver(), "adb_wifi_enabled", 0);
+            Log.i(TAG, "adb_wifi_enabled write=" + wrote + " readback=" + readBack);
+            return wrote && readBack == 1;
+        } catch (SecurityException e) {
+            Log.w(TAG, "adb_wifi_enabled write refused: " + e.getMessage());
+            return false;
+        }
+    }
+
+    static int wirelessDebuggingSetting(Context app) {
+        try {
+            return Settings.Global.getInt(app.getContentResolver(), "adb_wifi_enabled", 0);
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    private static void notifyManual(Context app) {
+        PendingIntent open = PendingIntent.getActivity(app, 31,
+                wirelessDebuggingIntent(),
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        notify(app, "后台屏幕已断开",
+                "无线调试已关闭，自动恢复未成功。点这里打开无线调试，"
+                        + "后台屏幕会自己恢复，不用重新配对。", open);
+    }
+
+    private static void notifyRecovered(Context app) {
+        Intent main = new Intent(app, MainActivity.class)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent open = PendingIntent.getActivity(app, 32, main,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        notify(app, "后台屏幕已恢复",
+                "无线调试已重新连接，后台屏幕自动重开。", open);
+    }
+
+    private static void notify(Context app, String title, String body, PendingIntent open) {
+        try {
+            NotificationManager nm = (NotificationManager)
+                    app.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            Notification.Builder b = Build.VERSION.SDK_INT >= 26
+                    ? new Notification.Builder(app, BridgeService.ALERT_CHANNEL_ID)
+                    : new Notification.Builder(app);
+            Notification n = b.setSmallIcon(android.R.drawable.stat_notify_sync)
+                    .setContentTitle(title)
+                    .setContentText(body)
+                    .setStyle(new Notification.BigTextStyle().bigText(body))
+                    .setContentIntent(open)
+                    .setAutoCancel(true)
+                    .build();
+            nm.notify(NOTIF_ID, n);
+        } catch (RuntimeException e) {
+            Log.w(TAG, "notify failed: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private static void cancelNotification(Context app) {
+        try {
+            NotificationManager nm = (NotificationManager)
+                    app.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) nm.cancel(NOTIF_ID);
+        } catch (RuntimeException ignored) {
+        }
+    }
+}

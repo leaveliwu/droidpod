@@ -258,78 +258,90 @@ func fakeAdbd(t *testing.T, srv *Key, trusted *Key, max uint32) string {
 	}
 	t.Cleanup(func() { ln.Close() })
 	go func() {
-		raw, err := ln.Accept()
-		if err != nil {
-			return
-		}
-		defer raw.Close()
-		if m, err := readMsg(raw); err != nil || m.cmd != cmdCNXN {
-			return
-		}
-		_ = writeMsg(raw, cmdSTLS, stlsVersion, 0, nil)
-		if m, err := readMsg(raw); err != nil || m.cmd != cmdSTLS {
-			return
-		}
-		tc := tls.Server(raw, serverTLS(srv))
-		if err := tc.Handshake(); err != nil {
-			return
-		}
-		certs := tc.ConnectionState().PeerCertificates
-		if len(certs) == 0 {
-			return
-		}
-		pub, ok := certs[0].PublicKey.(*rsa.PublicKey)
-		if !ok || !pub.Equal(&trusted.priv.PublicKey) {
-			return // an unknown key: adbd closes the connection
-		}
-		var wmu sync.Mutex
-		send := func(cmd, a0, a1 uint32, data []byte) {
-			wmu.Lock()
-			defer wmu.Unlock()
-			_ = writeMsg(tc, cmd, a0, a1, data)
-		}
-		send(cmdCNXN, adbVersion, max, []byte("device::features=shell_v2\x00"))
-		next := uint32(100)
-		open := map[uint32]uint32{} // our id -> client id
 		for {
-			m, err := readMsg(tc)
+			raw, err := ln.Accept()
 			if err != nil {
 				return
 			}
-			switch m.cmd {
-			case cmdOPEN:
-				if string(m.data) == "shell:id\x00" {
-					next++
-					open[next] = m.arg0
-					send(cmdOKAY, next, m.arg0, nil)
-					send(cmdWRTE, next, m.arg0, []byte("uid=2000(shell) gid=2000(shell)\n"))
-					send(cmdCLSE, next, m.arg0, nil)
-					delete(open, next)
-					continue
-				}
-				if string(m.data) != "echo:\x00" {
-					send(cmdCLSE, 0, m.arg0, nil)
-					continue
-				}
-				next++
-				open[next] = m.arg0
-				send(cmdOKAY, next, m.arg0, nil)
-			case cmdWRTE:
-				if uint32(len(m.data)) > max {
-					send(cmdCLSE, m.arg1, m.arg0, nil)
-					continue
-				}
-				send(cmdOKAY, m.arg1, m.arg0, nil)
-				send(cmdWRTE, m.arg1, m.arg0, m.data)
-			case cmdCLSE:
-				if _, ok := open[m.arg1]; ok {
-					delete(open, m.arg1)
-					send(cmdCLSE, m.arg1, m.arg0, nil)
-				}
-			}
+			go serveFakeAdbd(raw, srv, trusted, max)
 		}
 	}()
 	return ln.Addr().String()
+}
+
+func serveFakeAdbd(raw net.Conn, srv, trusted *Key, max uint32) {
+	defer raw.Close()
+	if m, err := readMsg(raw); err != nil || m.cmd != cmdCNXN {
+		return
+	}
+	_ = writeMsg(raw, cmdSTLS, stlsVersion, 0, nil)
+	if m, err := readMsg(raw); err != nil || m.cmd != cmdSTLS {
+		return
+	}
+	tc := tls.Server(raw, serverTLS(srv))
+	if err := tc.Handshake(); err != nil {
+		return
+	}
+	certs := tc.ConnectionState().PeerCertificates
+	if len(certs) == 0 {
+		return
+	}
+	pub, ok := certs[0].PublicKey.(*rsa.PublicKey)
+	if !ok || !pub.Equal(&trusted.priv.PublicKey) {
+		return // an unknown key: adbd closes the connection
+	}
+	var wmu sync.Mutex
+	send := func(cmd, a0, a1 uint32, data []byte) {
+		wmu.Lock()
+		defer wmu.Unlock()
+		_ = writeMsg(tc, cmd, a0, a1, data)
+	}
+	send(cmdCNXN, adbVersion, max, []byte("device::features=shell_v2\x00"))
+	next := uint32(100)
+	open := map[uint32]uint32{} // our id -> client id
+	for {
+		m, err := readMsg(tc)
+		if err != nil {
+			return
+		}
+		switch m.cmd {
+		case cmdOPEN:
+			if string(m.data) == "shell:true\x00" {
+				next++
+				send(cmdOKAY, next, m.arg0, nil)
+				send(cmdCLSE, next, m.arg0, nil)
+				continue
+			}
+			if string(m.data) == "shell:id\x00" {
+				next++
+				open[next] = m.arg0
+				send(cmdOKAY, next, m.arg0, nil)
+				send(cmdWRTE, next, m.arg0, []byte("uid=2000(shell) gid=2000(shell)\n"))
+				send(cmdCLSE, next, m.arg0, nil)
+				delete(open, next)
+				continue
+			}
+			if string(m.data) != "echo:\x00" {
+				send(cmdCLSE, 0, m.arg0, nil)
+				continue
+			}
+			next++
+			open[next] = m.arg0
+			send(cmdOKAY, next, m.arg0, nil)
+		case cmdWRTE:
+			if uint32(len(m.data)) > max {
+				send(cmdCLSE, m.arg1, m.arg0, nil)
+				continue
+			}
+			send(cmdOKAY, m.arg1, m.arg0, nil)
+			send(cmdWRTE, m.arg1, m.arg0, m.data)
+		case cmdCLSE:
+			if _, ok := open[m.arg1]; ok {
+				delete(open, m.arg1)
+				send(cmdCLSE, m.arg1, m.arg0, nil)
+			}
+		}
+	}
 }
 
 func TestDialAndStreams(t *testing.T) {

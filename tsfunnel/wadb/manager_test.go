@@ -166,17 +166,27 @@ func TestManagerRefusedAndForget(t *testing.T) {
 
 func TestManagerNotesADroppedConnection(t *testing.T) {
 	m := testManager(t)
+	// Keep the keepalive loop from reconnecting during this test: it
+	// beats once at start, then not again for an hour.
+	m.heartbeatEvery = time.Hour
 	cli, srv := keys(t)
 	m.cfg = config{On: true, Paired: true}
 	if err := m.SetPort(portOf(t, fakeAdbd(t, srv, cli, 4096))); err != nil {
 		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for m.State().Heartbeats < 1 {
+		if time.Now().After(deadline) {
+			t.Fatalf("first heartbeat never landed: %+v", m.State())
+		}
+		time.Sleep(5 * time.Millisecond)
 	}
 	if _, err := m.Shell(ctx10(t), "id"); err != nil {
 		t.Fatal(err)
 	}
 	gone := errors.New("wireless debugging went off")
 	m.conn.fail(gone)
-	deadline := time.Now().Add(5 * time.Second)
+	deadline = time.Now().Add(5 * time.Second)
 	for m.State().Status != StatusFailed {
 		if time.Now().After(deadline) {
 			t.Fatalf("drop not noted: %+v", m.State())
@@ -192,5 +202,61 @@ func TestManagerNotesADroppedConnection(t *testing.T) {
 	}
 	if s := m.State(); s.Status != StatusNoPort || s.Error != "" {
 		t.Fatalf("no port: %+v", s)
+	}
+}
+
+// Stage 4: while the feature is on and paired, the keepalive loop holds
+// the connection and heartbeats it without any task asking; turning the
+// feature off stops the loop and drops the connection at once. A port
+// that appears later reconnects without waiting for a task.
+func TestManagerKeepalive(t *testing.T) {
+	m := testManager(t)
+	m.heartbeatEvery = 20 * time.Millisecond
+	cli, srv := keys(t)
+	m.cfg = config{On: true, Paired: true}
+	addr := fakeAdbd(t, srv, cli, 4096)
+	if err := m.SetPort(portOf(t, addr)); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for m.State().Heartbeats < 3 {
+		if time.Now().After(deadline) {
+			t.Fatalf("keepalive did not heartbeat: %+v", m.State())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if s := m.State(); s.Status != StatusConnected || s.LastHeartbeat == 0 {
+		t.Fatalf("keepalive state: %+v", s)
+	}
+	// Port gone: connection drops, loop keeps trying but cannot connect.
+	if err := m.SetPort(0); err != nil {
+		t.Fatal(err)
+	}
+	if s := m.State(); s.Status != StatusNoPort {
+		t.Fatalf("port gone: %+v", s)
+	}
+	beats := m.State().Heartbeats
+	// Port back (same fake adbd): reconnects on its own.
+	if err := m.SetPort(portOf(t, addr)); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(5 * time.Second)
+	for m.State().Heartbeats <= beats || m.State().Status != StatusConnected {
+		if time.Now().After(deadline) {
+			t.Fatalf("keepalive did not reconnect: %+v", m.State())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	// Off: loop stops, connection drops, no more heartbeats.
+	if err := m.SetOn(false); err != nil {
+		t.Fatal(err)
+	}
+	beats = m.State().Heartbeats
+	time.Sleep(120 * time.Millisecond)
+	if got := m.State().Heartbeats; got != beats {
+		t.Fatalf("heartbeats continued after off: %d -> %d", beats, got)
+	}
+	if s := m.State(); s.Status != StatusOff {
+		t.Fatalf("after off: %+v", s)
 	}
 }

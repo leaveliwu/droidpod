@@ -40,6 +40,7 @@ javac -encoding UTF-8 -Xlint:-options -d "$OUT" \
   "$PKG/SetupExtras.java" \
   "$PKG/StatusIssues.java" \
   "$PKG/TsEvents.java" \
+  "$PKG/WadbRecovery.java" \
   $(find "$DIR/test" -name "*.java")
 java -ea -cp "$OUT" me.hyunseob.droidpod.Tests
 

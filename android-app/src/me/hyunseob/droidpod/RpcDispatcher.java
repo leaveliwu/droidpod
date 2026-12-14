@@ -402,17 +402,67 @@ final class RpcDispatcher {
         throw BridgeException.notSent("unknown_action", "Unknown action: " + action);
     }
 
-    private JSONObject listApps(String query) throws Exception {
+    // Launchable-app list cache (stage 4): queryIntentActivities plus a
+    // loadLabel per app took ~5 s per phone_list_apps call on MIUI.
+    // Labels change only on install/uninstall/locale change; a 10-minute
+    // TTL bounds staleness, and a resolve miss forces one refresh.
+    private static final long APP_CACHE_TTL_MS = 10 * 60_000;
+    private static volatile List<String[]> appCache; // [label, package]
+    private static volatile long appCacheAt;
+
+    private List<String[]> launchableApps(boolean forceRefresh) {
+        List<String[]> cached = appCache;
+        if (!forceRefresh && cached != null
+                && SystemClock.elapsedRealtime() - appCacheAt < APP_CACHE_TTL_MS) {
+            return cached;
+        }
         PackageManager pm = ctx.getPackageManager();
         Intent mainIntent = new Intent(Intent.ACTION_MAIN, null);
         mainIntent.addCategory(Intent.CATEGORY_LAUNCHER);
-        List<ResolveInfo> apps = pm.queryIntentActivities(mainIntent, 0);
+        Map<String, String> byPkg = new LinkedHashMap<>();
+        for (ResolveInfo ri : pm.queryIntentActivities(mainIntent, 0)) {
+            byPkg.put(ri.activityInfo.packageName, ri.loadLabel(pm).toString());
+        }
+        List<String[]> out = new java.util.ArrayList<>();
+        for (Map.Entry<String, String> e : byPkg.entrySet()) {
+            out.add(new String[] {e.getValue(), e.getKey()});
+        }
+        appCache = out;
+        appCacheAt = SystemClock.elapsedRealtime();
+        return out;
+    }
+
+    // Common name aliases (stage 4): what people/agents call an app vs
+    // the label MIUI actually shows. Alias -> label to match exactly.
+    private static final Map<String, String> APP_ALIASES = new LinkedHashMap<>();
+    static {
+        APP_ALIASES.put("备忘录", "笔记");
+        APP_ALIASES.put("记事本", "笔记");
+        APP_ALIASES.put("notes", "笔记");
+        APP_ALIASES.put("图库", "相册");
+        APP_ALIASES.put("照片", "相册");
+        APP_ALIASES.put("gallery", "相册");
+        APP_ALIASES.put("文件", "文件管理");
+        APP_ALIASES.put("files", "文件管理");
+        APP_ALIASES.put("闹钟", "时钟");
+        APP_ALIASES.put("clock", "时钟");
+        APP_ALIASES.put("calculator", "计算器");
+        APP_ALIASES.put("settings", "设置");
+        APP_ALIASES.put("camera", "相机");
+        APP_ALIASES.put("浏览器", "浏览器");
+        APP_ALIASES.put("browser", "浏览器");
+    }
+
+    private JSONObject listApps(String query) throws Exception {
         String q = query == null ? "" : query.trim().toLowerCase();
+        String alias = APP_ALIASES.get(q);
         JSONArray arr = new JSONArray();
-        for (ResolveInfo ri : apps) {
-            String label = ri.loadLabel(pm).toString();
-            String pkg = ri.activityInfo.packageName;
-            if (!q.isEmpty() && !label.toLowerCase().contains(q) && !pkg.toLowerCase().contains(q)) {
+        for (String[] app : launchableApps(false)) {
+            String label = app[0];
+            String pkg = app[1];
+            if (!q.isEmpty() && !label.toLowerCase().contains(q)
+                    && !pkg.toLowerCase().contains(q)
+                    && (alias == null || !label.equals(alias))) {
                 continue;
             }
             JSONObject item = new JSONObject();
@@ -444,33 +494,50 @@ final class RpcDispatcher {
         String query = appQuery.trim();
         if (pm.getLaunchIntentForPackage(query) != null) return query;
 
-        Intent mainIntent = new Intent(Intent.ACTION_MAIN, null);
-        mainIntent.addCategory(Intent.CATEGORY_LAUNCHER);
         String q = query.toLowerCase();
-        Map<String, String> exact = new LinkedHashMap<>();
-        Map<String, String> partial = new LinkedHashMap<>();
-        for (ResolveInfo ri : pm.queryIntentActivities(mainIntent, 0)) {
-            String label = ri.loadLabel(pm).toString();
-            String pkg = ri.activityInfo.packageName;
-            String l = label.toLowerCase();
-            String k = pkg.toLowerCase();
-            if (l.equals(q) || k.equals(q)) exact.put(pkg, label);
-            else if (l.contains(q) || k.contains(q)) partial.put(pkg, label);
-        }
-        Map<String, String> pool = !exact.isEmpty() ? exact : partial;
-        if (pool.isEmpty()) {
-            throw BridgeException.notSent("app_not_found", "No launchable app matches \"" + appQuery + "\".");
-        }
-        if (pool.size() > 1) {
-            JSONArray candidates = new JSONArray();
-            for (Map.Entry<String, String> e : pool.entrySet()) {
-                if (candidates.length() >= 8) break;
-                candidates.put(new JSONObject().put("name", e.getValue()).put("package", e.getKey()));
+        String alias = APP_ALIASES.get(q);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            Map<String, String> exact = new LinkedHashMap<>();
+            Map<String, String> partial = new LinkedHashMap<>();
+            for (String[] app : launchableApps(attempt == 1)) {
+                String label = app[0];
+                String pkg = app[1];
+                String l = label.toLowerCase();
+                String k = pkg.toLowerCase();
+                if (l.equals(q) || k.equals(q) || (alias != null && label.equals(alias))) {
+                    exact.put(pkg, label);
+                } else if (l.contains(q) || k.contains(q)) {
+                    partial.put(pkg, label);
+                }
             }
-            throw BridgeException.notSent("ambiguous_app", pool.size() + " apps match \"" + appQuery + "\".")
-                    .put("candidates", candidates);
+            Map<String, String> pool = !exact.isEmpty() ? exact : partial;
+            if (pool.size() == 1) return pool.keySet().iterator().next();
+            if (pool.size() > 1) {
+                JSONArray candidates = new JSONArray();
+                for (Map.Entry<String, String> e : pool.entrySet()) {
+                    if (candidates.length() >= 8) break;
+                    candidates.put(new JSONObject().put("name", e.getValue()).put("package", e.getKey()));
+                }
+                throw BridgeException.notSent("ambiguous_app", pool.size() + " apps match \"" + appQuery + "\".")
+                        .put("candidates", candidates);
+            }
+            // Miss: the cache may predate an install; refresh once.
         }
-        return pool.keySet().iterator().next();
+        // Nothing matched: return the closest labels as candidates so the
+        // caller can retry with a real name instead of guessing blind.
+        JSONArray candidates = new JSONArray();
+        for (String[] app : launchableApps(false)) {
+            if (candidates.length() >= 8) break;
+            String label = app[0];
+            if (label.contains(query) || query.contains(label)
+                    || (!query.isEmpty() && label.contains(query.substring(0, 1)))) {
+                candidates.put(new JSONObject().put("name", label).put("package", app[1]));
+            }
+        }
+        BridgeException e = BridgeException.notSent("app_not_found",
+                "No launchable app matches \"" + appQuery + "\".");
+        if (candidates.length() > 0) e.put("candidates", candidates);
+        throw e;
     }
 
     private JSONObject openApp(JSONObject p) throws Exception {
@@ -510,7 +577,14 @@ final class RpcDispatcher {
         out.put("package", targetPkg);
         if (ax != null) {
             // startActivity only queues the launch; say whether the app really came up.
-            out.put("launched", ax.waitForForeground(targetPkg, 4000));
+            boolean launched = ax.waitForForeground(targetPkg, 4000);
+            out.put("launched", launched);
+            if (!launched && isPermissionInterceptor(PhoneAccessibilityService.lastPackage)) {
+                out.put("error_code", "permission_intercepted");
+                out.put("error", "MIUI Security Center intercepted the launch of " + targetPkg
+                        + " (permission prompt). Open it once on the main screen and grant"
+                        + " the permission, then retry.");
+            }
             ax.finishAction(out, before, SystemClock.uptimeMillis(), p);
         }
         return out;
@@ -589,5 +663,12 @@ final class RpcDispatcher {
             issues.put(new JSONObject().put("code", issue.code).put("user_action", issue.userAction));
         }
         return issues;
+    }
+
+    // MIUI permission prompts land in Security Center instead of the
+    // target app (seen with Gallery on the background display).
+    static boolean isPermissionInterceptor(String pkg) {
+        return "com.miui.securitycenter".equals(pkg)
+                || "com.lbe.security.miui".equals(pkg);
     }
 }
