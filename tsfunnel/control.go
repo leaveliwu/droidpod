@@ -221,6 +221,13 @@ func (a *App) controlHandler() http.Handler {
 			return
 		}
 		clients, tokens, err := a.revokeAll()
+		// Revoke All cuts every remote access path, the shell included:
+		// turn wadb off and drop its connection. The pairing key stays,
+		// so turning it back on needs no new pairing code.
+		if a.wadb != nil {
+			_ = a.wadb.SetOn(false)
+			a.wadb.Close()
+		}
 		log.Printf("[Control] revoke_all: %d clients, %d tokens", clients, tokens)
 		if err != nil {
 			log.Printf("[Control] revoke_all could not persist state: %v", err)
@@ -255,6 +262,7 @@ func (a *App) controlHandler() http.Handler {
 		log.Printf("[Control] pairing unlocked (wrong codes cleared: %d)", failures)
 		writeControlJSON(w, http.StatusOK, map[string]any{"ok": true, "cleared_failures": failures})
 	})
+	mux.HandleFunc("/control/wadb", a.handleControlWadb)
 	mux.HandleFunc("/control/webhook", a.handleControlWebhook)
 	mux.HandleFunc("/control/network", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -302,6 +310,92 @@ func (a *App) controlHandler() http.Handler {
 	// Fail closed: only a request sealed with the link secret reaches the mux,
 	// and without a configured secret nothing does.
 	return a.link.handler(mux)
+}
+
+// handleControlWadb drives the connection to this phone's own adbd over
+// Wireless debugging (the wadb package). The Android app finds the ports
+// with network service discovery and hands them over here; the pairing
+// code passes through this one request and is never stored or logged.
+// Operational failures (off, unpaired, a wrong code) come back as
+// ok:false with the state, so the app can show what to do next.
+func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeControlJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "method_not_allowed"})
+		return
+	}
+	if a.wadb == nil {
+		writeControlJSON(w, http.StatusInternalServerError, map[string]any{"ok": false, "error": "wadb_unavailable"})
+		return
+	}
+	var body struct {
+		Op   string `json:"op"`
+		Port int    `json:"port"`
+		Code string `json:"code"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		writeControlJSON(w, http.StatusBadRequest, a.wadbResponse(errors.New("invalid_json"), nil))
+		return
+	}
+	var err error
+	var shellID *string
+	switch body.Op {
+	case "status":
+	case "on":
+		err = a.wadb.SetOn(true)
+	case "off":
+		err = a.wadb.SetOn(false)
+	case "port":
+		err = a.wadb.SetPort(body.Port)
+	case "pair":
+		if body.Port == 0 || strings.TrimSpace(body.Code) == "" {
+			err = errors.New("port and code are required")
+			break
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		err = a.wadb.Pair(ctx, body.Port, body.Code)
+		cancel()
+	case "forget":
+		err = a.wadb.Forget()
+	case "shell_id":
+		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+		var out string
+		out, err = a.wadb.Shell(ctx, "id")
+		cancel()
+		if err == nil {
+			out = strings.TrimRight(out, "\r\n")
+			shellID = &out
+		}
+	default:
+		writeControlJSON(w, http.StatusBadRequest, a.wadbResponse(errors.New("unknown_op"), nil))
+		return
+	}
+	st := a.wadb.State()
+	// The op and the resulting state only: never the pairing code, never
+	// shell output.
+	log.Printf("[Control] wadb op=%s ok=%v status=%s", body.Op, err == nil, st.Status)
+	writeControlJSON(w, http.StatusOK, a.wadbResponse(err, shellID))
+}
+
+// wadbResponse is the /control/wadb answer: the state after the op, plus
+// the error when the op failed and the shell output for shell_id.
+func (a *App) wadbResponse(err error, shellID *string) map[string]any {
+	st := a.wadb.State()
+	resp := map[string]any{
+		"ok":     err == nil,
+		"on":     st.On,
+		"paired": st.Paired,
+		"port":   st.Port,
+		"status": string(st.Status),
+	}
+	if err != nil {
+		resp["error"] = err.Error()
+	} else if st.Error != "" {
+		resp["error"] = st.Error
+	}
+	if shellID != nil {
+		resp["shell_id"] = *shellID
+	}
+	return resp
 }
 
 // loopbackAddr rejects a control address that would be reachable from

@@ -16,6 +16,10 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Multicast lock while discovering this phone's wireless-debugging
+         mDNS records (WadbDiscovery); some MIUI builds drop multicast
+         delivery to apps without it. Normal protection, no user prompt. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
 
     <!-- No backups: the app's data is credentials (node key, token hashes,
@@ -61,6 +65,16 @@
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Receives the wireless-debugging pairing code replied to our
+             own notification; only our PendingIntent can reach it. -->
+        <receiver
+            android:name=".WadbPairReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="me.hyunseob.droidpod.WADB_PAIR_REPLY" />
             </intent-filter>
         </receiver>
 

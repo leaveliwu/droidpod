@@ -31,6 +31,7 @@ import android.os.PersistableBundle;
 import android.os.PowerManager;
 import android.os.SystemClock;
 import android.provider.Settings;
+import android.text.InputFilter;
 import android.text.InputType;
 import android.text.TextUtils;
 import android.view.Gravity;
@@ -55,6 +56,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import org.json.JSONObject;
 
 public class MainActivity extends Activity {
     // Palette tokens shared with tsfunnel/authorize.go (Canon utility standard).
@@ -95,6 +97,7 @@ public class MainActivity extends Activity {
         public void run() {
             // The client count lives in tsfunnel; ask for it every few seconds.
             if (refreshTick++ % 3 == 0) ControlClient.pollControl(MainActivity.this);
+            if (wadbTick++ % 3 == 1) pollWadbStatus();
             updateUi();
             handler.postDelayed(this, 1000);
         }
@@ -171,6 +174,19 @@ public class MainActivity extends Activity {
     private LinearLayout checksListBox;
     private View settingsRestrictedBox;
     private SetupStep[] settingsSteps;
+
+    // Background screen (wireless debugging) card views and state.
+    private Switch wadbSwitch;
+    private TextView wadbStatusText;
+    private TextView wadbDetailText;
+    private EditText wadbPairInput;
+    private Button wadbPairButton;
+    private Button wadbShellButton;
+    private Button wadbForgetButton;
+    private int wadbTick;
+    private boolean wadbPollBusy;
+    private boolean wadbToggleBusy;
+    private boolean wadbSwitchSyncing;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -784,6 +800,8 @@ public class MainActivity extends Activity {
         spikeCard.addView(spikeResult, topMargin(10));
         container.addView(spikeCard, topMargin(14));
 
+        container.addView(buildWadbCard(), topMargin(14));
+
         // 4) Version & security footer
         TextView footer = text("DroidPod v" + appVersionName() + " · OAuth 2.0 (PKCE S256) · Standalone tsnet",
                 12, HINT, false);
@@ -791,6 +809,315 @@ public class MainActivity extends Activity {
         container.addView(footer, topMargin(20));
 
         return container;
+    }
+
+    // ---- Background screen (wireless debugging) card ----------------------
+    // tsfunnel holds an ADB-over-TLS connection to this phone's own adbd,
+    // which gives it shell identity for the background virtual display.
+    // This card drives POST /control/wadb; WadbDiscovery feeds it ports.
+    // The pairing code is never logged or persisted, and the input is
+    // cleared as soon as a pairing attempt starts.
+
+    private LinearLayout buildWadbCard() {
+        LinearLayout card = card();
+        card.addView(text("Background screen", 16, TEXT, true));
+        TextView desc = text("开启后，DroidPod 会通过无线调试以 shell 身份连接本机，"
+                + "把应用放到一块后台虚拟屏幕上操作，不占用你正在看的屏幕。"
+                + "shell 权限远超普通应用：能启动应用、注入点击和输入、读取界面。"
+                + "只在你信任已连接的客户端时开启。默认关闭；配对只需一次，"
+                + "「忘记配对」可撤销。重启或关掉无线调试后，要重新打开无线调试开关，"
+                + "端口变化 DroidPod 会自动发现，不用重新配对。",
+                12, TEXT_DIM, false);
+        desc.setLineSpacing(dp(2), 1f);
+        card.addView(desc, topMargin(4));
+
+        TextView switchDesc = text("默认关闭。开启后开始发现无线调试端口。", 12, TEXT_DIM, false);
+        switchDesc.setLineSpacing(dp(2), 1f);
+        wadbSwitch = new Switch(this);
+        int[][] states = {{android.R.attr.state_checked}, {}};
+        wadbSwitch.setThumbTintList(new ColorStateList(states, new int[] {GREEN, GRAY}));
+        wadbSwitch.setTrackTintList(new ColorStateList(states, new int[] {withAlpha(GREEN, 0x66), BUTTON_STROKE}));
+        wadbSwitch.setMinHeight(dp(48));
+        wadbSwitch.setContentDescription("启用后台屏幕");
+        wadbSwitch.setOnCheckedChangeListener((v, on) -> {
+            if (!wadbSwitchSyncing) setWadbEnabled(on);
+        });
+        card.addView(settingRow("启用后台屏幕", switchDesc, wadbSwitch), topMargin(14));
+
+        wadbStatusText = text("状态：正在查询…", 13, TEXT, true);
+        card.addView(wadbStatusText, topMargin(12));
+
+        Button devOptions = button("打开开发者选项", false);
+        devOptions.setOnClickListener(v -> open(
+                new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
+                new Intent(Settings.ACTION_SETTINGS)));
+        Button wireless = button("打开无线调试", false);
+        wireless.setOnClickListener(v -> openWirelessDebugging());
+        card.addView(buttonRow(devOptions, wireless), topMargin(12));
+
+        addDivider(card, 16);
+        card.addView(text("配对（只需一次）", 14, TEXT, true), topMargin(14));
+        TextView pairHint = text("先打开无线调试，点「使用配对码配对设备」，"
+                + "把弹窗里的 6 位码填到这里。切回本页时弹窗可能消失，"
+                + "那就用下面的通知输入，弹窗不用关。",
+                12, TEXT_DIM, false);
+        pairHint.setLineSpacing(dp(2), 1f);
+        card.addView(pairHint, topMargin(4));
+
+        // Password variation masks the code on screen and in the
+        // accessibility tree, like the webhook secret field.
+        wadbPairInput = field("", "6 位配对码",
+                InputType.TYPE_CLASS_NUMBER | InputType.TYPE_NUMBER_VARIATION_PASSWORD);
+        wadbPairInput.setFilters(new InputFilter[] {new InputFilter.LengthFilter(6)});
+        wadbPairButton = button("配对", true);
+        wadbPairButton.setOnClickListener(v -> pairWadb());
+        LinearLayout pairRow = new LinearLayout(this);
+        pairRow.setGravity(Gravity.CENTER_VERTICAL);
+        pairRow.addView(wadbPairInput, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        LinearLayout.LayoutParams plp = wrap();
+        plp.leftMargin = dp(8);
+        pairRow.addView(wadbPairButton, plp);
+        card.addView(pairRow, topMargin(10));
+
+        Button notifyPair = button("在通知里输入配对码", false);
+        notifyPair.setOnClickListener(v -> pairWadbByNotification());
+        card.addView(notifyPair, topMargin(10));
+
+        addDivider(card, 16);
+        wadbShellButton = button("验证 shell 身份", false);
+        wadbShellButton.setOnClickListener(v -> verifyWadbShell());
+        wadbForgetButton = dangerButton("忘记配对");
+        wadbForgetButton.setOnClickListener(v -> confirmForgetWadb());
+        card.addView(buttonRow(wadbShellButton, wadbForgetButton), topMargin(14));
+
+        wadbDetailText = text("", 12, TEXT_DIM, false);
+        wadbDetailText.setLineSpacing(dp(2), 1f);
+        wadbDetailText.setTextIsSelectable(true);
+        card.addView(wadbDetailText, topMargin(10));
+        return card;
+    }
+
+    private interface WadbCallback {
+        void done(JSONObject res, Exception err);
+    }
+
+    private static JSONObject wadbBody(String op) {
+        try {
+            return new JSONObject().put("op", op);
+        } catch (Exception e) {
+            return new JSONObject();
+        }
+    }
+
+    /** One /control/wadb call on a background thread; callback on the UI thread. */
+    private void wadbCall(JSONObject body, int timeoutMs, WadbCallback cb) {
+        new Thread(() -> {
+            JSONObject res = null;
+            Exception err = null;
+            try {
+                res = ControlClient.controlCall("POST", "/control/wadb", body, timeoutMs);
+            } catch (Exception e) {
+                err = e;
+            }
+            JSONObject r = res;
+            Exception er = err;
+            runOnUiThread(() -> cb.done(r, er));
+        }, "wadb-ui").start();
+    }
+
+    private static boolean wadbOk(JSONObject res, Exception err) {
+        return err == null && res != null
+                && res.optInt("http_status", 0) == 200 && res.optBoolean("ok", false);
+    }
+
+    private static String wadbError(JSONObject res, Exception err) {
+        if (err != null || res == null) return "连不上本机服务，稍后再试。";
+        String error = res.optString("error", "");
+        return error.isEmpty() ? "本机服务拒绝了请求（" + res.optInt("http_status", 0) + "）。" : error;
+    }
+
+    private void setWadbDetail(String message) {
+        if (wadbDetailText != null) setText(wadbDetailText, message);
+    }
+
+    private void pollWadbStatus() {
+        if (wadbStatusText == null || wadbPollBusy) return;
+        wadbPollBusy = true;
+        wadbCall(wadbBody("status"), 4000, (res, err) -> {
+            wadbPollBusy = false;
+            if (err != null || res == null || res.optInt("http_status", 0) != 200) {
+                setText(wadbStatusText, "状态：未知（本机服务未响应）");
+                return;
+            }
+            applyWadbStatus(res);
+        });
+    }
+
+    /** Reflects a /control/wadb answer in the card; also keeps discovery in step. */
+    private void applyWadbStatus(JSONObject res) {
+        if (wadbStatusText == null) return;
+        String status = res.optString("status", "");
+        StringBuilder line = new StringBuilder("状态：").append(wadbStatusLabel(status));
+        if (res.optBoolean("paired", false)) line.append(" · 已配对");
+        int port = res.optInt("port", 0);
+        if (port > 0) line.append(" · 端口 ").append(port);
+        setText(wadbStatusText, line.toString());
+        if (wadbToggleBusy) return;
+        boolean on = res.optBoolean("on", false);
+        if (wadbSwitch.isChecked() != on) {
+            wadbSwitchSyncing = true;
+            wadbSwitch.setChecked(on);
+            wadbSwitchSyncing = false;
+        }
+        // Self-heal discovery: feature on but this process (re)started
+        // since, or turned off elsewhere while discovery still runs.
+        if (on && !WadbDiscovery.isRunning()) {
+            WadbDiscovery.start(this);
+        } else if (!on && WadbDiscovery.isRunning()) {
+            WadbDiscovery.stop();
+        }
+    }
+
+    private static String wadbStatusLabel(String status) {
+        switch (status) {
+            case "off": return "已关";
+            case "unpaired": return "未配对";
+            case "no_port": return "无线调试未开";
+            case "ready": return "就绪";
+            case "connected": return "已连接";
+            case "refused": return "被拒";
+            case "failed": return "失败";
+            default: return status.isEmpty() ? "未知" : status;
+        }
+    }
+
+    private void setWadbEnabled(boolean on) {
+        wadbToggleBusy = true;
+        setEnabled(wadbSwitch, false);
+        if (!on) WadbDiscovery.stop();
+        wadbCall(wadbBody(on ? "on" : "off"), 8000, (res, err) -> {
+            wadbToggleBusy = false;
+            setEnabled(wadbSwitch, true);
+            if (wadbOk(res, err)) {
+                if (on) WadbDiscovery.start(this);
+                applyWadbStatus(res);
+                setWadbDetail(on
+                        ? "已开启。打开无线调试并完成配对（只需一次），状态会变成已连接。"
+                        : "已关闭，后台屏幕不可用。配对保留，重新开启不用再配对。");
+            } else {
+                wadbSwitchSyncing = true;
+                wadbSwitch.setChecked(!on);
+                wadbSwitchSyncing = false;
+                if (!on) WadbDiscovery.start(this);
+                setWadbDetail((on ? "开启失败：" : "关闭失败：") + wadbError(res, err));
+            }
+            pollWadbStatus();
+        });
+    }
+
+    private void openWirelessDebugging() {
+        // Deep-link to the wireless-debugging toggle inside Developer
+        // options; ROMs that ignore the fragment args just land on the
+        // Developer options list, and a hard failure falls back to it too.
+        Intent i = new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS);
+        i.putExtra(":settings:fragment_args_key", "toggle_adb_wireless");
+        Bundle args = new Bundle();
+        args.putString(":settings:fragment_args_key", "toggle_adb_wireless");
+        i.putExtra(":settings:show_fragment_args", args);
+        open(i, new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS));
+    }
+
+    private void pairWadb() {
+        String code = wadbPairInput.getText().toString().trim();
+        if (!code.matches("\\d{6}")) {
+            setWadbDetail("请输入弹窗里的 6 位数字配对码。");
+            return;
+        }
+        int port = WadbDiscovery.pairingPort();
+        if (port <= 0) {
+            setWadbDetail("还没发现配对端口：先打开无线调试，点「使用配对码配对设备」，"
+                    + "等弹窗出现后再点配对。开关没开的话先打开上面的开关。");
+            return;
+        }
+        wadbPairInput.setText("");
+        setEnabled(wadbPairButton, false);
+        setWadbDetail("正在配对…");
+        JSONObject body = wadbBody("pair");
+        try {
+            body.put("port", port).put("code", code);
+        } catch (Exception ignored) {
+        }
+        wadbCall(body, 15000, (res, err) -> {
+            setEnabled(wadbPairButton, true);
+            if (wadbOk(res, err)) {
+                applyWadbStatus(res);
+                setWadbDetail("配对成功。");
+            } else {
+                setWadbDetail("配对失败：" + wadbError(res, err)
+                        + " 确认弹窗还在、配对码没输错，再重试。");
+            }
+            pollWadbStatus();
+        });
+    }
+
+    private void pairWadbByNotification() {
+        if (!wadbSwitch.isChecked()) {
+            setWadbDetail("先打开上面的开关，再配对。");
+            return;
+        }
+        if (!notificationsAllowed()) {
+            requestNotifications();
+            setWadbDetail("需要先允许通知，才能在通知里输入配对码。");
+            return;
+        }
+        if (!WadbDiscovery.isRunning()) WadbDiscovery.start(this);
+        WadbPairReceiver.postPairPrompt(this);
+        setWadbDetail("已发通知：在无线调试里点「使用配对码配对设备」，"
+                + "下拉通知栏，点「输入配对码」回复弹窗里的 6 位码。弹窗不用关。");
+        openWirelessDebugging();
+    }
+
+    private void verifyWadbShell() {
+        setEnabled(wadbShellButton, false);
+        setWadbDetail("正在验证 shell 身份…");
+        wadbCall(wadbBody("shell_id"), 10000, (res, err) -> {
+            setEnabled(wadbShellButton, true);
+            if (wadbOk(res, err)) {
+                applyWadbStatus(res);
+                String id = res.optString("shell_id", "").trim();
+                setWadbDetail(id.isEmpty()
+                        ? "已连接，但本机服务没有返回 shell 身份。"
+                        : "shell 身份：" + id);
+            } else {
+                setWadbDetail("验证失败：" + wadbError(res, err));
+            }
+            pollWadbStatus();
+        });
+    }
+
+    private void confirmForgetWadb() {
+        new AlertDialog.Builder(this)
+                .setTitle("忘记配对？")
+                .setMessage("DroidPod 将删除与无线调试的配对，后台屏幕立刻不可用。"
+                        + "之后要再用，需要重新配对一次。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("忘记配对", (dialog, which) -> forgetWadb())
+                .show();
+    }
+
+    private void forgetWadb() {
+        setEnabled(wadbForgetButton, false);
+        setWadbDetail("正在忘记配对…");
+        wadbCall(wadbBody("forget"), 8000, (res, err) -> {
+            setEnabled(wadbForgetButton, true);
+            if (wadbOk(res, err)) {
+                applyWadbStatus(res);
+                setWadbDetail("已忘记配对。");
+            } else {
+                setWadbDetail("忘记配对失败：" + wadbError(res, err));
+            }
+            pollWadbStatus();
+        });
     }
 
     private View buildRestrictedHint() {

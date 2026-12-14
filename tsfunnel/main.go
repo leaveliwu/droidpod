@@ -25,6 +25,8 @@ import (
 	"tailscale.com/ipn/localapi"
 	"tailscale.com/net/netmon"
 	"tailscale.com/tsnet"
+
+	"github.com/HyunSeob/droidpod/tsfunnel/wadb"
 )
 
 // AuthCodeRecord has no challenge method: S256 is the only one accepted.
@@ -101,6 +103,10 @@ type App struct {
 
 	webhooks *webhookSender
 	lease    *screenLease
+	// wadb is the connection to this phone's own adbd over Wireless
+	// debugging (see the wadb package). It is set in main; nil in tests
+	// that do not exercise it, and the control handler refuses then.
+	wadb     *wadb.Manager
 	net      *networkManager
 	watchdog atomic.Pointer[tsWatchdog]
 }
@@ -349,6 +355,10 @@ func main() {
 	emit("MODE=%s", mode)
 
 	app := newApp(stateDir, localRPC, localSecret)
+	// The wadb key and settings live under HOME (the app's private
+	// storage), next to the tsnet state rather than inside it. Nothing
+	// connects until the person turns the feature on and pairs.
+	app.wadb = wadb.NewManager(filepath.Join(os.Getenv("HOME"), "wadb"), "DroidPod")
 	// The app passes the persisted kill-switch state, so a restart of this
 	// process never silently resumes a paused server.
 	app.setPaused(os.Getenv("DROIDPOD_PAUSED") == "1")

@@ -264,3 +264,28 @@ SPIKE.md, then delete the probe code either way.
 ## 更正（2026-12-14，用户提醒）
 
 桌面版 Pinky 已在这台 Mi 10S（Android 13）上实际跑通隐藏第二屏：2026-12-06 Pinky 认到手机、USB 调试通、第二屏可用；12-07 闲鱼巡查多次经 Pinky 手机路 list 成功。所以“虚拟屏在 MIUI/Android 13 上能不能用”已由桌面 ADB 路线实证，阶段 0 的 scrcpy 概念验证大体已过。仍未验证的只剩手机 App 自配对无线调试（wadb）这一段在 MIUI 上是否顺畅。
+
+## Stage 1 status (2026-12-14)
+
+Implemented and built, awaiting on-device pairing verification:
+
+- `tsfunnel/wadb/` ports Pinky's pairing + adb transport (conn/key/pair/
+  spake2/stream, Apache-2.0 headers + root NOTICE, source commit 0782f49)
+  with an adapted manager (no Pinky adb package): on/off, port, pair,
+  forget, state, `Shell` over `shell:` streams, key/config at 0600 in
+  `$HOME/wadb`, loopback-only dialing, feature off by default, closing the
+  switch disconnects immediately, pairing code never logged.
+- Control endpoint `POST /control/wadb` (sealed local link only); Revoke All
+  turns wadb off and disconnects but keeps the pairing key.
+- Java setup card "Background screen": switch, Chinese status line,
+  Developer options / Wireless debugging shortcuts, pairing-code field plus
+  notification-reply pairing, shell-id verification button, forget pairing.
+  NSD discovery (`WadbDiscovery`) accepts only records whose host is one of
+  the phone's own addresses and, for the connect port, only after adbd
+  answers on loopback.
+- Verified here: `go vet`, `go test ./...` (wadb 17 tests incl. fake-adbd
+  pair → `shell:id` → disconnect), race tests, full APK build via
+  `./build-local.sh` (23,112,040 bytes).
+- Not yet verified: real MIUI adbd pairing, NSD discovery on MIUI,
+  wireless-debugging deep link, pairing-dialog behaviour, overnight and
+  reboot recovery. Next step is installing this APK and pairing once.
