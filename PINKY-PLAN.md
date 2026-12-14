@@ -383,3 +383,7 @@ Implemented and built, awaiting on-device verification:
   screenshot through MCP, calculator self-check result, IME on the
   background display, guard blanking a protected app there, auto-open
   after close, main-screen-off background work.
+
+## 阶段 3 真机结果（2026-12-14 21:27，用户截图）
+
+自检通过：后台屏 display 6 计算器 123×456 = 56088，主屏未被占用。无障碍读到 47 个节点。MCP 工具 display:"background" 待 Muse 重新配对后实测（旧 Tailscale 节点已失效，公网入口空回复，需 fork 新节点 MCP 地址）。
