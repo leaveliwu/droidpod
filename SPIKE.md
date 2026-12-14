@@ -145,3 +145,12 @@ installing.
 3. On the phone: DroidPod → Settings → "Run spike". Read the summary.
 4. Report the verdict line and any exception text. That decides between
    "plumbing work in the fork" and "shell-privilege architecture".
+
+## 真机结果（2026-12-14 17:18，Mi 10S / Android 13 / MIUI，用户实测截图）
+
+Fork APK 装机成功，System checks 5/5 ready。Run spike 结果与预期一致：
+- public_presentation_own_content：display 2 建成，start_allowed=false，启动计算器被拒 SecurityException Permission Denial (launchDisplayId=2)。
+- private_presentation_own_content：display 3 建成，同样被拒。
+- public_presentation：建屏即失败，Requires CAPTURE_VIDEO_OUTPUT / MediaProjection token。
+
+结论：MIUI 无例外，普通 App 路线确认走不通，必须走 Pinky 的无线调试 shell 权限路线（见 PINKY-PLAN.md）。原版已卸载，fork 版 debug 签名装机，旧配对与 Tailscale 身份已丢，需重新配对。
