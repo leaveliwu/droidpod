@@ -642,3 +642,25 @@ Today AI, OpenAI dots, Grok Bot).
 - go vet + go test ./... pass; APK built. Awaiting on-device check:
   card proportions, steps hierarchy, 回到对话 with Muse connected
   (should jump to the Muse app), chooser with a second client.
+
+## Final status (2026-12-14 night, on-device verified)
+
+Verified end to end on the user's Mi 10S (Android 13, MIUI) on
+2026-12-14 evening: stage 4 keepalive/self-recovery code paths,
+stage 5 floating capsule (Mika-style ball, side-by-side card, steps,
+message input, tap-outside collapse), stage 6 agent event bridge,
+long-connection `phone_wait_event` message delivery in seconds with
+ack clearing the badge, and back-to-conversation jumping to the Muse
+app. Take-over was removed at the user's request; the preview is
+view-only.
+
+Still unverified: overnight survival of the fork + background display
+(check scheduled 2026-12-15 morning), reboot recovery (Wireless
+debugging is off after reboot by design), deliberate
+wireless-debugging off/on recovery drill, multi-agent chooser with a
+second client, clientInfo names other products actually report.
+
+Open decisions for the user: back up `android-app/debug.keystore` if
+it becomes the permanent signing key (losing it forces
+uninstall/reinstall + re-pairing); push the branch to the GitHub fork
+(nothing pushed yet, main untouched).

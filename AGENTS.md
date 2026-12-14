@@ -1,6 +1,7 @@
 # DroidPod — Project Instructions
 
 ## Overview
+- **This fork** adds a hidden background virtual display (Pinky wadb + scrcpy route), a Mika-style floating capsule, long-connection agent events (`phone_wait_event`) and a back-to-conversation agent picker. See PINKY-PLAN.md for design, stage status and on-device verification.
 - **Goal:** Android phone as a 100% standalone Remote MCP server (`me.hyunseob.droidpod`) with embedded Tailscale `tsnet` (Public Funnel or Tailnet-only) + OAuth 2.0 (PKCE S256/DCR) + Accessibility tree + Notification/RemoteInput bridge + outbound notification webhook.
 - **No PC / No Cloud Relay / No Root / No Shizuku:** Everything runs inside one Android APK (`android-app/` + `tsfunnel/`).
 
@@ -21,7 +22,7 @@
 7. **The log is not a control channel:** `tsfunnel`'s output repeats text that remote callers choose, so the app changes state only on events (`emit`, tagged with a value derived from `LOCAL_SECRET`) and on the sealed control API. Do not log a request path, header or body, do not parse untagged lines in the app, and open a link from `tsfunnel` only after `SafeUrls.isTailscale`.
 8. **Nothing from outside the app is applied unasked:** `MainActivity` is exported (it is the launcher), so its intent extras (`ts_hostname`, `ts_authkey`) are untrusted. `handleIncomingIntent` cleans them (`SetupExtras`) and applies them only after an on-screen confirmation; never pass intent data to `BridgeService` directly.
 9. **No backups:** keep `android:allowBackup="false"` and `res/xml/data_extraction_rules.xml` (every domain excluded from cloud backup and device transfer). The app's data is credentials, and a restored node key would bring up a second device under the same identity.
-10. **English only:** UI strings, tool descriptions, error messages and docs are English.
+10. **English only, with a fork exception:** tool descriptions, error messages and docs are English. The fork's settings UI for the background screen, permissions card, capsule and event bridge is Chinese at the user's request (2026-12-14); user-facing Chinese strings there win over this rule, everything agent-facing stays English.
 
 ## App State
 - What the service knows about its server (link, Tailscale health, paired clients, pairing lockout, webhook result) lives in `BridgeState`: one immutable value, replaced as a whole. Read it with one `BridgeState.get()` per pass and change it with `BridgeState.update(bs -> ...)`, which groups related fields and cannot interleave with another writer. Do not add a mutable static field to `BridgeService`, or to the classes that hold its parts (`Prefs`, `ControlClient`, `Webhooks`, `TsSupervisor`, `RpcDispatcher`), for state another class reads.

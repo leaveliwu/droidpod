@@ -17,6 +17,43 @@
 Turn a spare Android phone into a remote MCP server. Your agent can open native apps,
 read the screen and reply to notifications.
 
+## This fork
+
+This is a fork of [HyunSeob/droidpod](https://github.com/HyunSeob/droidpod) (upstream
+README below, badges and release links point upstream). It adds a hidden background
+screen so the agent can work without taking over the phone in your hand:
+
+- **Background virtual display.** Screen tools accept `display:"background"` and run
+  the app on a hidden virtual display; the main screen stays yours. Setup follows
+  [Pinky](https://github.com/DIYgod/pinky)'s route: the app pairs with the phone's own
+  Wireless debugging once, gets shell privileges, and starts a scrcpy server that
+  creates the display. This deliberately departs from upstream's "no computer, no
+  extra setup" goal — Wireless debugging must be enabled and paired once, and Android
+  turns it off on reboot/Wi-Fi change, so the app re-enables it itself after a
+  one-time `WRITE_SECURE_SETTINGS` grant (the approach Mika uses; revocable in
+  settings) and recovers the display and app after a drop.
+- **Floating capsule.** A small edge-tucked ball on the main screen shows background
+  work; expanding it shows the live background preview, recent agent steps, a message
+  box to the agent, and a back-to-conversation picker (presets for Muse, 小豆, Cue,
+  Today AI, OpenAI dots, Grok Bot). Design follows Mika's capsule.
+- **Long-connection events.** `phone_wait_event` lets the agent hold a call open and
+  receive capsule messages and background-display lifecycle events the moment they
+  land, instead of polling. No webhook URL is needed for this; the webhook remains
+  available as a second delivery path (see [docs/agent-events.md](docs/agent-events.md)).
+- **Permissions card.** Settings lists every permission with its purpose and a button
+  that deep-links straight to that system switch.
+
+Verified on a Mi 10S (Android 13, MIUI) on 2026-12-14: background display, capsule,
+back-to-conversation and long-connection message delivery end to end. Overnight
+survival is not yet verified. Builds are debug-signed; losing the signing key means
+uninstall/reinstall and re-pairing, so keep `android-app/debug.keystore` backed up
+(it is git-ignored and never committed).
+
+To enable the background screen: finish the normal pairing below, then in DroidPod
+settings open the Background screen card, turn it on, follow the deep links to enable
+Developer options → Wireless debugging, enter the pairing code, and run the
+self-check once. After that, agents can open apps with `display:"background"`.
+
 <p align="center">
   <a href="https://hyunseob.github.io/droidpod/install.html"><strong>Install &amp; connect</strong></a> ·
   <a href="https://hyunseob.github.io/droidpod/?scene=apps#stage">Explore all three demos</a> ·
@@ -150,7 +187,7 @@ and can request a screenshot when it needs visual context.
 | Guide | Contents |
 | --- | --- |
 | [Setup and troubleshooting](docs/setup.md) | Permissions, Tailscale policy, client setup and Device Flow |
-| [MCP tools](docs/tools.md) | All 13 tools, screen trees, action results and safety checks |
+| [MCP tools](docs/tools.md) | All 15 tools, screen trees, action results and safety checks |
 | [Notification webhook](docs/webhook.md) | App filters, payloads and signature verification |
 | [Security and privacy](docs/security.md) | OAuth scopes, pairing, token lifetime and data protection |
 | [Development](docs/development.md) | Architecture, tests, APK builds, signing and releases |
@@ -163,6 +200,7 @@ and can request a screenshot when it needs visual context.
 - Screenshots require Android 11 or newer. Android versions below 17 are untested.
 - Some manufacturers restrict background services even after battery optimization is disabled.
 - Webhook deliveries are not retried.
+- Fork: the background display needs Wireless debugging paired once; Android turns it off on reboot or Wi-Fi change and the app re-enables it only if the auto-reenable grant is still in place. Overnight survival on MIUI is not yet verified.
 
 See [tested devices](docs/setup.md#tested-on) and [other limitations](docs/setup.md#known-limitations).
 
@@ -180,7 +218,7 @@ MCP Registry: `io.github.HyunSeob/droidpod`
 
 ## License
 
-[MIT](LICENSE) © 2026 HyunSeob
+[MIT](LICENSE) © 2026 HyunSeob. Fork additions that come from Pinky (Apache-2.0) and the bundled scrcpy server keep their own licenses; see [NOTICE](NOTICE).
 
 DroidPod embeds [Tailscale](https://github.com/tailscale/tailscale) (BSD-3-Clause). It is not affiliated
 with or endorsed by Tailscale Inc., Anthropic, OpenAI, Meta, xAI or Kakao. Product names mentioned in this
