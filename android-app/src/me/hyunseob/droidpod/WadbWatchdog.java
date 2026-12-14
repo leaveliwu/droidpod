@@ -105,9 +105,12 @@ final class WadbWatchdog {
             String status = res.optString("status", "");
             boolean connected = "connected".equals(status);
             JSONObject bg = res.optJSONObject("bg");
+            int bgDisplay = bg == null ? 0 : bg.optInt("display_id", 0);
+            String bgPkg = bg == null ? "" : bg.optString("package", "");
             if (bg != null) {
                 OverlayBubble.update(app, bg.optBoolean("running", false),
-                        bg.optBoolean("recovering", false), bg.optString("package", ""));
+                        bg.optBoolean("recovering", false), bgPkg);
+                maybeScanTakeover(app, bg);
             }
             long now = System.currentTimeMillis();
 
@@ -128,6 +131,8 @@ final class WadbWatchdog {
                 reenableAt = -1;
                 notifiedManual = false;
                 Log.w(TAG, "wireless debugging connection lost, status=" + status);
+                Webhooks.dispatchAgentEvent(app, "bg_display_dropped", bgDisplay, bgPkg,
+                        "wireless debugging dropped; auto-reenable in progress");
             }
             wasConnected = connected;
 
@@ -154,6 +159,9 @@ final class WadbWatchdog {
                         if (dropAt >= 0 && !notifiedManual) {
                             notifiedManual = true;
                             notifyManual(app);
+                            Webhooks.dispatchAgentEvent(app,
+                                    "bg_display_recovery_failed", bgDisplay, bgPkg,
+                                    "auto-reenable refused by system; manual action needed");
                         }
                     }
                     break;
@@ -162,6 +170,8 @@ final class WadbWatchdog {
                     lastEvent = "后台屏幕已断开：无线调试已关闭，自动恢复未成功，"
                             + "请点「打开无线调试」手动打开。";
                     notifyManual(app);
+                    Webhooks.dispatchAgentEvent(app, "bg_display_recovery_failed",
+                            bgDisplay, bgPkg, "auto-recovery timed out; manual action needed");
                     break;
                 case NOTIFY_RECOVERED:
                     dropAt = -1;
@@ -170,6 +180,8 @@ final class WadbWatchdog {
                     grantTriedThisEpisode = false;
                     lastEvent = "无线调试已恢复，后台屏幕自动重开中。";
                     notifyRecovered(app);
+                    Webhooks.dispatchAgentEvent(app, "bg_display_recovered",
+                            bgDisplay, bgPkg, "wireless debugging reconnected; reopening");
                     break;
                 default:
                     break;
@@ -231,6 +243,77 @@ final class WadbWatchdog {
             return Settings.Global.getInt(app.getContentResolver(), "adb_wifi_enabled", 0);
         } catch (Exception e) {
             return -1;
+        }
+    }
+
+    // Take-over detection (stage 6): every ~30 s while the background
+    // display runs, scan its accessibility texts for login / captcha /
+    // payment keywords and emit one agent event per app+category per
+    // 10 minutes. Only the category leaves the phone, never the text.
+    private static long lastTakeoverScanAt;
+    private static String lastTakeoverKey = "";
+    private static long lastTakeoverEventAt;
+    private static final String[][] TAKEOVER_KEYWORDS = {
+        {"login", "登录", "登陆", "sign in", "log in"},
+        {"captcha", "验证码", "滑块", "captcha", "人机验证"},
+        {"payment", "支付", "付款", "pay now", "checkout"},
+        {"password", "密码", "password"},
+    };
+
+    private static void maybeScanTakeover(Context app, JSONObject bg) {
+        if (!bg.optBoolean("running", false)) return;
+        if (!Webhooks.agentEventsEnabled(app)) return;
+        long now = System.currentTimeMillis();
+        if (now - lastTakeoverScanAt < 30_000) return;
+        lastTakeoverScanAt = now;
+        PhoneAccessibilityService ax = PhoneAccessibilityService.instance;
+        if (ax == null) return;
+        try {
+            JSONObject tree = ax.getTree(new JSONObject()
+                    .put("display_id", bg.optInt("display_id", 0)));
+            StringBuilder texts = new StringBuilder();
+            collectTexts(tree.optJSONObject("screen"), texts);
+            String hay = texts.toString().toLowerCase();
+            for (String[] group : TAKEOVER_KEYWORDS) {
+                for (int i = 1; i < group.length; i++) {
+                    if (hay.contains(group[i])) {
+                        String pkg = bg.optString("package", "");
+                        String key = pkg + "|" + group[0];
+                        if (!key.equals(lastTakeoverKey)
+                                || now - lastTakeoverEventAt > 10 * 60_000) {
+                            lastTakeoverKey = key;
+                            lastTakeoverEventAt = now;
+                            Webhooks.dispatchAgentEvent(app, "bg_takeover_needed",
+                                    bg.optInt("display_id", 0), pkg,
+                                    "background app shows a " + group[0]
+                                            + " screen; human take-over may be needed");
+                        }
+                        return;
+                    }
+                }
+            }
+        } catch (Exception e) {
+            Log.w(TAG, "takeover scan: " + e.getClass().getSimpleName());
+        }
+    }
+
+    private static void collectTexts(JSONObject node, StringBuilder out) {
+        if (node == null || out.length() > 20000) return;
+        String text = node.optString("text", "");
+        if (!text.isEmpty()) out.append(text).append('\n');
+        String desc = node.optString("desc", "");
+        if (!desc.isEmpty()) out.append(desc).append('\n');
+        org.json.JSONArray children = node.optJSONArray("children");
+        if (children != null) {
+            for (int i = 0; i < children.length(); i++) {
+                collectTexts(children.optJSONObject(i), out);
+            }
+        }
+        org.json.JSONArray nodes = node.optJSONArray("nodes");
+        if (nodes != null) {
+            for (int i = 0; i < nodes.length(); i++) {
+                collectTexts(nodes.optJSONObject(i), out);
+            }
         }
     }
 

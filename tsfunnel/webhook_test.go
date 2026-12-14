@@ -667,3 +667,26 @@ func TestClipTextKeepsCharactersWhole(t *testing.T) {
 		t.Errorf("ASCII is cut at the limit, got %d bytes", len(got))
 	}
 }
+
+func TestWebhookBodyAgent(t *testing.T) {
+	body, err := webhookBody(webhookRequest{
+		Event: eventAgent,
+		Agent: &webhookAgentEvent{Type: "bg_takeover_needed", Display: 6,
+			Package: "com.example.app", Detail: "captcha"},
+	}, time.Unix(1800000123, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got["event"] != "agent" || got["type"] != "bg_takeover_needed" ||
+		got["timestamp"] != float64(1800000123) || got["display"] != float64(6) {
+		t.Fatalf("agent body: %s", body)
+	}
+	if _, err := webhookBody(webhookRequest{Event: eventAgent},
+		time.Unix(0, 0)); err == nil {
+		t.Fatal("agent event without type accepted")
+	}
+}

@@ -45,6 +45,9 @@ final class Prefs {
     public static final String KEY_SECURE_SETTINGS_OPT_OUT = "secure_settings_opt_out";
     /** Floating bubble over the main screen while the background display works (stage 5). */
     public static final String KEY_OVERLAY_BUBBLE = "overlay_bubble";
+    /** Agent event bridge (stage 6): master switch, default off. */
+    public static final String KEY_AGENT_EVENTS = "agent_events";
+    public static String agentEventKey(String type) { return "agent_event_" + type; }
     private static volatile Pattern pairingCodePattern;
     /** The saved webhook URL and signing secret, blanked out of DroidPod's own screen like the code. */
     private static volatile String[] webhookRedactions = new String[0];

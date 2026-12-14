@@ -91,6 +91,60 @@ final class Webhooks {
         return true;
     }
 
+    // Agent event types (stage 6). See docs/agent-events.md.
+    public static final String[] AGENT_EVENT_TYPES = {
+        "bg_display_dropped", "bg_display_recovered",
+        "bg_display_recovery_failed", "bg_takeover_needed", "bg_task_status"
+    };
+
+    public static boolean agentEventsEnabled(Context ctx) {
+        return ctx.getSharedPreferences(Prefs.PREFS, Context.MODE_PRIVATE)
+                .getBoolean(Prefs.KEY_AGENT_EVENTS, false);
+    }
+
+    public static boolean agentEventTypeEnabled(Context ctx, String type) {
+        return ctx.getSharedPreferences(Prefs.PREFS, Context.MODE_PRIVATE)
+                .getBoolean(Prefs.agentEventKey(type), true);
+    }
+
+    /**
+     * Agent event bridge: background-display lifecycle and take-over
+     * requests to the same webhook as notifications, for Muse or
+     * another agent. Same gate as notifications: nothing while paused,
+     * nothing when the master switch or this type is off, and detail is
+     * a short fixed description -- never screen content.
+     */
+    public static boolean dispatchAgentEvent(Context ctx, String type, int display,
+                                             String pkg, String detail) {
+        Context app = ctx.getApplicationContext();
+        if (!agentEventsEnabled(app) || !agentEventTypeEnabled(app, type)) return false;
+        String url = Prefs.webhookUrl(app);
+        if (url.isEmpty() || Prefs.isPaused(app)) return false;
+        String secret = Prefs.webhookSecret(app);
+        webhookPool.execute(() -> {
+            try {
+                if (Prefs.isPaused(app)) return;
+                JSONObject agent = new JSONObject();
+                agent.put("type", type);
+                agent.put("timestamp", System.currentTimeMillis() / 1000L);
+                if (display > 0) agent.put("display", display);
+                if (pkg != null && !pkg.isEmpty()) agent.put("package", pkg);
+                if (detail != null && !detail.isEmpty()) {
+                    agent.put("detail", clip(detail, 200));
+                }
+                JSONObject req = new JSONObject();
+                req.put("url", url);
+                req.put("secret", secret);
+                req.put("event", "agent");
+                req.put("agent", agent);
+                ControlClient.controlCall("POST", "/control/webhook", req, 4000);
+            } catch (Exception e) {
+                Log.w(TAG, "agent event handoff failed: " + e.getClass().getSimpleName());
+            }
+        });
+        return true;
+    }
+
     /**
      * Sends a test event to the saved webhook and waits for the receiver's
      * answer. Blocking; call it off the main thread.

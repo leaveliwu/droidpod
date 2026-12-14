@@ -40,6 +40,9 @@ const (
 
 	eventNotification = "notification"
 	eventTest         = "test"
+	// Stage 6 agent event bridge: background-display lifecycle and
+	// take-over requests for an agent (Muse) instead of the person.
+	eventAgent = "agent"
 )
 
 var (
@@ -69,11 +72,22 @@ type webhookNotification struct {
 }
 
 // webhookRequest is the body of POST /control/webhook.
+// webhookAgentEvent is one agent-bridge event. Detail is a short fixed
+// description; it never carries screen or notification content.
+type webhookAgentEvent struct {
+	Type      string `json:"type"`
+	Timestamp int64  `json:"timestamp"`
+	Display   int    `json:"display,omitempty"`
+	Package   string `json:"package,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+}
+
 type webhookRequest struct {
 	URL          string               `json:"url"`
 	Secret       string               `json:"secret"`
 	Event        string               `json:"event"`
 	Notification *webhookNotification `json:"notification"`
+	Agent        *webhookAgentEvent   `json:"agent"`
 	// Wait delivers before answering and reports the result (the Send Test
 	// button). Without it the delivery is queued and the call returns at once.
 	Wait bool `json:"wait"`
@@ -344,8 +358,20 @@ func webhookBody(req webhookRequest, now time.Time) ([]byte, error) {
 			Event string `json:"event"`
 			webhookNotification
 		}{eventNotification, *req.Notification})
+	case eventAgent:
+		if req.Agent == nil || req.Agent.Type == "" {
+			return nil, errors.New("agent.type is required for an agent event")
+		}
+		ev := *req.Agent
+		if ev.Timestamp == 0 {
+			ev.Timestamp = now.Unix()
+		}
+		return json.Marshal(struct {
+			Event string `json:"event"`
+			webhookAgentEvent
+		}{eventAgent, ev})
 	}
-	return nil, errors.New("event must be \"notification\" or \"test\"")
+	return nil, errors.New("event must be \"notification\", \"test\" or \"agent\"")
 }
 
 // webhookErrText describes a failed delivery without the URL: a webhook URL
@@ -425,7 +451,7 @@ func (s *webhookSender) deliver(ctx context.Context, job webhookJob) webhookResu
 
 func (s *webhookSender) worker() {
 	for job := range s.queue {
-		if job.event == eventNotification && s.paused != nil && s.paused() {
+		if (job.event == eventNotification || job.event == eventAgent) && s.paused != nil && s.paused() {
 			s.countDropped()
 			continue
 		}
@@ -493,7 +519,7 @@ func (a *App) handleControlWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 	// The kill switch stops phone content from leaving. A test carries none
 	// and is started by the person holding the phone, so it still goes out.
-	if req.Event == eventNotification && a.isPaused() {
+	if (req.Event == eventNotification || req.Event == eventAgent) && a.isPaused() {
 		a.webhooks.countDropped()
 		writeControlJSON(w, http.StatusConflict, map[string]any{"ok": false, "error": "paused"})
 		return

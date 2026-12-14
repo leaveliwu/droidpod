@@ -813,6 +813,7 @@ public class MainActivity extends Activity {
 
         container.addView(buildPermissionsCard(), topMargin(14));
         container.addView(buildWadbCard(), topMargin(14));
+        container.addView(buildAgentEventsCard(), topMargin(14));
 
         // 4) Version & security footer
         TextView footer = text("DroidPod v" + appVersionName() + " · OAuth 2.0 (PKCE S256) · Standalone tsnet",
@@ -1020,6 +1021,51 @@ public class MainActivity extends Activity {
             missing.add("修改系统设置（连接后自动授予）");
         }
         return String.join("、", missing);
+    }
+
+
+    // ---- Agent event bridge card (stage 6) ---------------------------------
+    // Background-display lifecycle + take-over requests to the same
+    // webhook as notifications, for Muse or another agent.
+    // Default off; see docs/agent-events.md.
+
+    private LinearLayout buildAgentEventsCard() {
+        LinearLayout card = card();
+        card.addView(text("Agent 事件桥", 16, TEXT, true));
+        TextView desc = text("后台屏掉线、自动恢复、恢复失败、出现登录/验证码/支付界面时，"
+                + "通过上方 Notification webhook 的地址发给 Muse 等 agent，"
+                + "不用一直轮询。默认关；只发事件类型和 App 包名，不发界面内容。",
+                12, TEXT_DIM, false);
+        desc.setLineSpacing(dp(2), 1f);
+        card.addView(desc, topMargin(4));
+        addAgentSwitch(card, null, "启用 Agent 事件桥", Webhooks.agentEventsEnabled(this));
+        String[][] types = {
+            {"bg_display_dropped", "后台屏掉线"},
+            {"bg_display_recovered", "自动恢复"},
+            {"bg_display_recovery_failed", "恢复失败需人工"},
+            {"bg_takeover_needed", "需接管（登录/验证码/支付）"},
+            {"bg_task_status", "后台任务状态变化"},
+        };
+        for (String[] t : types) {
+            addAgentSwitch(card, t[0], t[1], Webhooks.agentEventTypeEnabled(this, t[0]));
+        }
+        return card;
+    }
+
+    private void addAgentSwitch(LinearLayout card, String type, String label, boolean checked) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView tv = text(label, 13, TEXT, type == null);
+        row.addView(tv, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Switch sw = new Switch(this);
+        sw.setChecked(checked);
+        sw.setOnCheckedChangeListener((v, on) -> getSharedPreferences(Prefs.PREFS, MODE_PRIVATE)
+                .edit().putBoolean(type == null ? Prefs.KEY_AGENT_EVENTS
+                        : Prefs.agentEventKey(type), on).apply());
+        row.addView(sw);
+        card.addView(row, topMargin(10));
     }
 
     // ---- Background screen (wireless debugging) card ----------------------

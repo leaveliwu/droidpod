@@ -462,3 +462,29 @@ Implemented and built, awaiting on-device verification:
 - Not yet verified on device: capsule appearance, preview decoding
   (csd-0 from config packet, surface validity timing), touch
   injection landing on MIUI background display, video_kb now nonzero.
+
+## Stage 6 status (2026-12-14, agent event bridge)
+
+Implemented and built, awaiting on-device verification:
+
+- New webhook event `agent` over the existing channel (same URL,
+  signing secret, target rules, pause gate; tsfunnel refuses agent
+  events while paused as a second layer). Payload: type, timestamp,
+  display, package, short fixed detail. No screen/notification
+  content ever leaves in an agent event.
+- Types: bg_display_dropped, bg_display_recovered,
+  bg_display_recovery_failed (emitted by the watchdog),
+  bg_takeover_needed (accessibility keyword scan every ~30 s while
+  the background display runs; login/captcha/payment/password
+  category only, one per app+category per 10 min), bg_task_status
+  (reserved).
+- Settings card "Agent 事件桥": master switch default off + per-type
+  switches; webhook address stays in the Notification webhook card.
+- docs/agent-events.md: event list, payload, Muse-side receiver
+  example (stdlib Python, signature verify, forward to chat/QQ).
+  Receiver itself is the parent agent's to run; no real address or
+  secret in the repo.
+- Verified here: go test incl. agent webhook body, full APK build
+  (md5 22a1e0a3d46f3b4f5b68eb90770035e6, 23,935,484 bytes).
+- Not yet verified on device: end-to-end delivery, takeover scan
+  false-positive rate on real apps.
