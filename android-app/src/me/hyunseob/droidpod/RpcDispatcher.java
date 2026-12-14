@@ -205,6 +205,19 @@ final class RpcDispatcher {
         return arr;
     }
 
+    /** Latest journal entry as one short line, for the floating capsule; "" when none. */
+    static String lastActionLine() {
+        synchronized (journal) {
+            JournalEntry e = journal.peekLast();
+            if (e == null) return "";
+            String line = e.tool.replace("phone_", "") + " " + e.summary;
+            if (!"sent".equals(e.outcome) && !"in_flight".equals(e.outcome)) {
+                line += " (" + e.outcome + ")";
+            }
+            return line;
+        }
+    }
+
     private static String shorten(String s) {
         return s.length() > 40 ? s.substring(0, 40) + "…" : s;
     }
@@ -305,10 +318,21 @@ final class RpcDispatcher {
             if (issues.length() > 0) out.put("issues", issues);
 
             out.put("last_actions", journalJson());
+            // Messages typed in the floating capsule for the agent.
+            // Reading status does not mark them read; the agent acks
+            // with phone_ack_messages once it has acted on them.
+            out.put("user_messages", UserMessages.unreadJson(ctx));
             out.put("model", Build.MODEL);
             out.put("android", Build.VERSION.RELEASE);
             out.put("sdk", Build.VERSION.SDK_INT);
             return out;
+        }
+
+        if ("ack_messages".equals(action)) {
+            JSONArray ids = p.optJSONArray("ids");
+            int acked = UserMessages.ack(ctx, ids);
+            return new JSONObject().put("acked", acked)
+                    .put("user_messages", UserMessages.unreadJson(ctx));
         }
 
         if ("list_apps".equals(action)) {

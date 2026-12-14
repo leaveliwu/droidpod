@@ -18,7 +18,10 @@ import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
 import android.view.WindowManager;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -52,12 +55,18 @@ final class OverlayBubble {
     private static TextView capsuleText;
     private static View expanded;
     private static TextView expandedStatus;
+    private static TextView expandedDetail;
+    private static EditText messageInput;
+    private static TextView sentHint;
     private static SurfaceView surface;
     private static volatile boolean expandedShown;
     private static volatile boolean decoderRunning;
     private static volatile int videoW, videoH;
     private static String currentPkg = "";
     private static boolean recovering;
+    private static boolean running;
+    private static long runningSinceMs;
+    private static String draft = "";
     private static boolean touchWarned;
 
     private OverlayBubble() {
@@ -75,11 +84,16 @@ final class OverlayBubble {
     }
 
     /** Called by the watchdog poll with the background display state. */
-    static void update(Context ctx, boolean running, boolean recoveringNow, String pkg) {
+    static void update(Context ctx, boolean runningNow, boolean recoveringNow,
+                       String pkg, String startedAtRfc3339) {
         app = ctx.getApplicationContext();
         recovering = recoveringNow;
+        running = runningNow;
         if (pkg != null && !pkg.isEmpty()) currentPkg = pkg;
-        boolean show = (running || recoveringNow) && enabled(app)
+        long started = parseRfc3339(startedAtRfc3339);
+        if (runningNow && started > 0) runningSinceMs = started;
+        if (!runningNow && !recoveringNow) runningSinceMs = 0;
+        boolean show = (runningNow || recoveringNow) && enabled(app)
                 && Settings.canDrawOverlays(app);
         UI.post(() -> {
             if (!show) {
@@ -101,7 +115,38 @@ final class OverlayBubble {
 
     private static String expandedLine() {
         String name = currentPkg.isEmpty() ? "后台屏幕" : appLabel(currentPkg);
-        return recovering ? "后台恢复中 · " + name : "后台工作中 · " + name;
+        if (recovering) return "后台恢复中 · " + name;
+        return running ? "后台工作中 · " + name : "后台已断开 · " + name;
+    }
+
+    /** Mika-style status detail: what it is doing, last agent action, run time. */
+    private static String detailLine() {
+        StringBuilder sb = new StringBuilder();
+        String last = RpcDispatcher.lastActionLine();
+        if (!last.isEmpty()) sb.append("最近动作：").append(last);
+        if (runningSinceMs > 0) {
+            long sec = Math.max(0, (System.currentTimeMillis() - runningSinceMs) / 1000);
+            if (sb.length() > 0) sb.append("\n");
+            sb.append("已运行 ").append(sec >= 3600
+                    ? (sec / 3600) + " 小时 " + (sec % 3600 / 60) + " 分"
+                    : sec >= 60 ? (sec / 60) + " 分 " + (sec % 60) + " 秒"
+                    : sec + " 秒");
+        }
+        int unread = app == null ? 0 : UserMessages.unreadCount(app);
+        if (unread > 0) {
+            if (sb.length() > 0) sb.append("\n");
+            sb.append("有 ").append(unread).append(" 条消息等 agent 读取");
+        }
+        return sb.toString();
+    }
+
+    private static long parseRfc3339(String s) {
+        if (s == null || s.isEmpty()) return 0;
+        try {
+            return java.time.Instant.parse(s).toEpochMilli();
+        } catch (Exception e) {
+            return 0;
+        }
     }
 
     private static String appLabel(String pkg) {
@@ -124,6 +169,28 @@ final class OverlayBubble {
                         | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         p.gravity = Gravity.TOP | Gravity.START;
+        return p;
+    }
+
+    /**
+     * Expanded window params: focusable so the message input can take
+     * the keyboard (Mika only makes the overlay keyboard-capable once
+     * the input is tapped; ours is focusable while expanded but the
+     * keyboard stays hidden until the field is tapped). The capsule
+     * keeps FLAG_NOT_FOCUSABLE and never steals input.
+     */
+    private static WindowManager.LayoutParams expandedParams() {
+        int type = Build.VERSION.SDK_INT >= 26
+                ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+                : WindowManager.LayoutParams.TYPE_PHONE;
+        WindowManager.LayoutParams p = new WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT, type,
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT);
+        p.gravity = Gravity.TOP | Gravity.START;
+        p.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN;
         return p;
     }
 
@@ -171,7 +238,8 @@ final class OverlayBubble {
                 }));
                 wm.addView(capsule, p);
             }
-            capsuleText.setText("● " + statusLine());
+            int unread = UserMessages.unreadCount(app);
+            capsuleText.setText("● " + statusLine() + (unread > 0 ? " ✉" + unread : ""));
         } catch (RuntimeException e) {
             Log.w(TAG, "capsule failed: " + e.getClass().getSimpleName());
         }
@@ -202,8 +270,14 @@ final class OverlayBubble {
             expandedStatus.setTextSize(12);
             expandedStatus.setSingleLine(true);
             expandedStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
-            expandedStatus.setPadding(dp(2), 0, dp(2), dp(6));
+            expandedStatus.setPadding(dp(2), 0, dp(2), dp(2));
             box.addView(expandedStatus);
+
+            expandedDetail = new TextView(app);
+            expandedDetail.setTextColor(0xFFC7D0DA);
+            expandedDetail.setTextSize(11);
+            expandedDetail.setPadding(dp(2), 0, dp(2), dp(6));
+            box.addView(expandedDetail);
 
             surface = new SurfaceView(app);
             // Mika's in-card mini screen is 104dp wide and its zoomed
@@ -264,9 +338,54 @@ final class OverlayBubble {
             row.addView(close, closeLp);
             box.addView(row);
 
-            WindowManager.LayoutParams p = params(
-                    WindowManager.LayoutParams.WRAP_CONTENT,
-                    WindowManager.LayoutParams.WRAP_CONTENT);
+            // Message to the agent (Mika's capsule input row): queued on
+            // the phone for phone_status, and pushed as a
+            // bg_user_message webhook event when the bridge is on.
+            LinearLayout inputRow = new LinearLayout(app);
+            inputRow.setOrientation(LinearLayout.HORIZONTAL);
+            inputRow.setPadding(0, dp(6), 0, 0);
+            messageInput = new EditText(app);
+            messageInput.setHint("给 agent 发消息…");
+            messageInput.setHintTextColor(0xFF7A8594);
+            messageInput.setTextColor(Color.WHITE);
+            messageInput.setTextSize(13);
+            messageInput.setSingleLine(true);
+            messageInput.setImeOptions(EditorInfo.IME_ACTION_SEND);
+            messageInput.setBackground(rounded(0xFF23282F, 12));
+            messageInput.setPadding(dp(10), dp(8), dp(10), dp(8));
+            if (!draft.isEmpty()) {
+                messageInput.setText(draft);
+                messageInput.setSelection(draft.length());
+            }
+            Button send = new Button(app);
+            send.setText("发送");
+            send.setTextSize(12);
+            send.setMinHeight(dp(36));
+            send.setPadding(dp(8), 0, dp(8), 0);
+            send.setOnClickListener(v -> sendMessage());
+            messageInput.setOnEditorActionListener((v, actionId, ev) -> {
+                if (actionId == EditorInfo.IME_ACTION_SEND) {
+                    sendMessage();
+                    return true;
+                }
+                return false;
+            });
+            inputRow.addView(messageInput,
+                    new LinearLayout.LayoutParams(0, dp(40), 1f));
+            LinearLayout.LayoutParams sendLp =
+                    new LinearLayout.LayoutParams(dp(56), dp(40));
+            sendLp.leftMargin = dp(6);
+            inputRow.addView(send, sendLp);
+            box.addView(inputRow);
+
+            sentHint = new TextView(app);
+            sentHint.setTextColor(0xFF7FD08A);
+            sentHint.setTextSize(11);
+            sentHint.setPadding(dp(2), dp(4), dp(2), 0);
+            sentHint.setVisibility(View.GONE);
+            box.addView(sentHint);
+
+            WindowManager.LayoutParams p = expandedParams();
             p.x = dp(8);
             p.y = dp(64);
             expanded = box;
@@ -274,6 +393,7 @@ final class OverlayBubble {
             setStatus();
             wm.addView(expanded, p);
             startDecoder();
+            startStatusTicker();
         } catch (RuntimeException e) {
             Log.w(TAG, "expanded failed: " + e.getClass().getSimpleName());
             expandedShown = false;
@@ -282,11 +402,66 @@ final class OverlayBubble {
 
     private static void setStatus() {
         if (expandedStatus != null) expandedStatus.setText(expandedLine());
+        if (expandedDetail != null) {
+            String detail = detailLine();
+            expandedDetail.setText(detail);
+            expandedDetail.setVisibility(detail.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+    }
+
+    /** While expanded, refresh the status detail every second (run time, last action). */
+    private static final Runnable statusTicker = new Runnable() {
+        @Override
+        public void run() {
+            if (!expandedShown) return;
+            setStatus();
+            UI.postDelayed(this, 1000);
+        }
+    };
+
+    private static void startStatusTicker() {
+        UI.removeCallbacks(statusTicker);
+        UI.postDelayed(statusTicker, 1000);
+    }
+
+    private static void sendMessage() {
+        if (messageInput == null) return;
+        String text = messageInput.getText().toString().trim();
+        if (text.isEmpty()) return;
+        long id = UserMessages.add(app, text);
+        if (id < 0) return;
+        Webhooks.dispatchUserMessage(app, text, currentPkg);
+        draft = "";
+        messageInput.setText("");
+        hideKeyboard();
+        if (sentHint != null) {
+            sentHint.setText("已发送，agent 读取后会确认");
+            sentHint.setVisibility(View.VISIBLE);
+            UI.postDelayed(() -> {
+                if (sentHint != null) sentHint.setVisibility(View.GONE);
+            }, 3000);
+        }
+        setStatus();
+    }
+
+    private static void hideKeyboard() {
+        try {
+            InputMethodManager imm = (InputMethodManager)
+                    app.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && messageInput != null) {
+                imm.hideSoftInputFromWindow(messageInput.getWindowToken(), 0);
+            }
+        } catch (RuntimeException ignored) {
+        }
     }
 
     private static void hideExpanded() {
         expandedShown = false;
         decoderRunning = false;
+        UI.removeCallbacks(statusTicker);
+        // Keep an unsent draft for the next expand, Mika-style.
+        if (messageInput != null) draft = messageInput.getText().toString();
+        hideKeyboard();
         if (expanded != null && wm != null) {
             try {
                 wm.removeView(expanded);
@@ -295,6 +470,9 @@ final class OverlayBubble {
             expanded = null;
             surface = null;
             expandedStatus = null;
+            expandedDetail = null;
+            messageInput = null;
+            sentHint = null;
         }
     }
 

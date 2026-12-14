@@ -4,7 +4,7 @@
   "result": {
     "tools": [
       {
-        "description": "Phone state: screen_on, is_locked, ime_visible, screen_size, foreground_package, top windows, service health (accessibility_enabled, notification_listener_enabled, battery_optimization_ignored, post_notifications_granted, plus issues[] with code and user_action only when a permission or setup check needs user attention), sensitive_app_active (the foreground app is protected by Sensitive App Guard and cannot be read or touched), screen_lease (present while a client holds the screen lease, with owner, mine, in_flight and expires_in_ms), background_display (running, display_id, package last started there, enabled/paired/shell_status for the hidden virtual display), and last_actions (the 5 most recent inputs with their outcome). Read last_actions after an `unknown` outcome before retrying.",
+        "description": "Phone state: screen_on, is_locked, ime_visible, screen_size, foreground_package, top windows, service health (accessibility_enabled, notification_listener_enabled, battery_optimization_ignored, post_notifications_granted, plus issues[] with code and user_action only when a permission or setup check needs user attention), sensitive_app_active (the foreground app is protected by Sensitive App Guard and cannot be read or touched), screen_lease (present while a client holds the screen lease, with owner, mine, in_flight and expires_in_ms), background_display (running, display_id, package last started there, enabled/paired/shell_status for the hidden virtual display), last_actions (the 5 most recent inputs with their outcome), and user_messages (unread messages the person typed in the floating capsule for you, oldest first; reading status does not mark them read — ack with phone_ack_messages after acting). Read last_actions after an `unknown` outcome before retrying.",
         "inputSchema": {
           "properties": {},
           "type": "object"
@@ -395,6 +395,22 @@
           "type": "object"
         },
         "name": "phone_reply_notification"
+      },
+      {
+        "description": "Mark user_messages (typed by the person in the floating capsule, reported by phone_status) as read after you have acted on them. Pass ids to ack only those, or omit ids to ack all unread. Returns acked count and the remaining unread user_messages.",
+        "inputSchema": {
+          "properties": {
+            "ids": {
+              "description": "Message ids from phone_status.user_messages; omit to ack all.",
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            }
+          },
+          "type": "object"
+        },
+        "name": "phone_ack_messages"
       }
     ]
   }

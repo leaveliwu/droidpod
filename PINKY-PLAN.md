@@ -507,3 +507,31 @@ tighter padding, snap to nearer edge (220ms); expanded preview
 one-line hint, 36dp buttons. Preview-only window, so deliberately
 smaller than Mika's chat card; larger than its 104dp mini so
 take-over taps stay usable. Awaiting on-device check.
+
+### Capsule status + message to agent (2026-12-14)
+
+User asked for Mika's expanded-card functions: see what it is doing,
+and message the agent. Mika study (source read only): expanded card
+shows one thing — task card = mini virtual-screen preview + step
+list (latest step last, elapsed time ticking every second) or
+take-over/question/result content; bottom input row is a one-line
+hint until tapped (only then does the overlay become
+keyboard-capable), send key on the right / IME send, unsent draft
+kept across collapse; while working, the message steers the current
+task (or queues as next), with a stop key beside the input.
+
+Ours: expanded window gains a status detail (app + working/
+recovering/disconnected, last journal action, run time from bg
+started_at, unread count; refreshed every second while expanded)
+and a message input row at the bottom. Expanded window is focusable
+with SOFT_INPUT_STATE_HIDDEN + ADJUST_RESIZE (keyboard only when the
+field is tapped; hidden on send/collapse; draft kept). Capsule stays
+NOT_FOCUSABLE and shows an unread ✉n badge. Sent messages queue on
+the phone (UserMessages, persisted, cap 50/2000 chars):
+phone_status.user_messages lists unread (read does not mark),
+phone_ack_messages acks by ids or all. With the event bridge on, the
+same text also goes out as bg_user_message — the only agent event
+allowed to carry text; tsfunnel strips message from other types.
+Settings card notes the exception. Awaiting on-device check:
+expanded status, typing without disturbing the main screen, send,
+then agent reads via phone_status and acks.

@@ -1034,7 +1034,10 @@ public class MainActivity extends Activity {
         card.addView(text("Agent 事件桥", 16, TEXT, true));
         TextView desc = text("后台屏掉线、自动恢复、恢复失败、出现登录/验证码/支付界面时，"
                 + "通过上方 Notification webhook 的地址发给 Muse 等 agent，"
-                + "不用一直轮询。默认关；只发事件类型和 App 包名，不发界面内容。",
+                + "不用一直轮询。默认关；只发事件类型和 App 包名，不发界面内容。"
+                + "例外：你在悬浮窗里给 agent 发的消息会带上你打的文字"
+                + "（bg_user_message），消息同时存在手机队列里，agent 用 "
+                + "phone_status 读取、phone_ack_messages 确认，桥关着也不丢。",
                 12, TEXT_DIM, false);
         desc.setLineSpacing(dp(2), 1f);
         card.addView(desc, topMargin(4));
@@ -1045,6 +1048,7 @@ public class MainActivity extends Activity {
             {"bg_display_recovery_failed", "恢复失败需人工"},
             {"bg_takeover_needed", "需接管（登录/验证码/支付）"},
             {"bg_task_status", "后台任务状态变化"},
+            {"bg_user_message", "悬浮窗给 agent 的消息（带文字）"},
         };
         for (String[] t : types) {
             addAgentSwitch(card, t[0], t[1], Webhooks.agentEventTypeEnabled(this, t[0]));

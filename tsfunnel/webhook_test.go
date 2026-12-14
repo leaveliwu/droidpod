@@ -689,4 +689,25 @@ func TestWebhookBodyAgent(t *testing.T) {
 		time.Unix(0, 0)); err == nil {
 		t.Fatal("agent event without type accepted")
 	}
+	// Only bg_user_message may carry text; other types have it stripped.
+	body, err = webhookBody(webhookRequest{
+		Event: eventAgent,
+		Agent: &webhookAgentEvent{Type: "bg_display_dropped", Message: "secret"},
+	}, time.Unix(1800000123, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(body), "secret") {
+		t.Fatalf("message leaked on non-user event: %s", body)
+	}
+	body, err = webhookBody(webhookRequest{
+		Event: eventAgent,
+		Agent: &webhookAgentEvent{Type: "bg_user_message", Message: "停一下"},
+	}, time.Unix(1800000123, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "停一下") {
+		t.Fatalf("user message missing: %s", body)
+	}
 }

@@ -20,6 +20,7 @@ per event type).
 | `bg_display_recovery_failed` | Auto-recovery refused/timed out; a human must re-enable wireless debugging |
 | `bg_takeover_needed` | Background app shows a login / captcha / payment / password screen (accessibility keyword scan, ~30 s cadence, one event per app+category per 10 min) |
 | `bg_task_status` | Reserved for background task status changes |
+| `bg_user_message` | The person typed a message for the agent in the floating capsule; carries `message` text (see below) |
 
 ## Payload
 
@@ -36,6 +37,27 @@ X-DroidPod-Signature: sha256=...  (only when a signing secret is set)
 `detail` is a short fixed description. Screen and notification content
 never leave the phone in an agent event; the take-over scan reports
 only the category (login/captcha/payment/password).
+
+The one exception is `bg_user_message`: `message` holds text the
+person typed in the floating capsule for the agent on purpose
+(max 2000 chars). tsfunnel strips `message` from every other type.
+
+## Messages from the capsule (queue + ack)
+
+Tapping the floating capsule expands it with a status area (current
+background app, working/recovering/disconnected, last agent action,
+run time) and a message input. A sent message always lands in an
+on-phone queue, bridge or no bridge:
+
+- `phone_status.user_messages`: unread messages, oldest first,
+  `[{id, ts, text}]`. Reading status does **not** mark them read.
+- `phone_ack_messages`: mark read after acting. Pass `ids` to ack
+  only those, or omit to ack all unread. Returns `acked` and the
+  remaining `user_messages`.
+
+When the bridge is on, the same message is also pushed at once as a
+`bg_user_message` event so the agent need not poll; the queue remains
+the source of truth if a delivery is lost.
 
 Signature verification, target rules (no loopback, no redirects,
 tailnet URLs work), pause behaviour and delivery limits are exactly

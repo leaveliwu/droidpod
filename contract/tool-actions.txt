@@ -18,3 +18,4 @@ phone_global_action | global_action | yes | control
 phone_open_app | open_app | yes | control
 phone_open_url | open_url | yes | control
 phone_reply_notification | reply_notification | yes | none
+phone_ack_messages | ack_messages | no | none

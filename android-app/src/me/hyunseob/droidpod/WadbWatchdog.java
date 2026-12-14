@@ -109,7 +109,8 @@ final class WadbWatchdog {
             String bgPkg = bg == null ? "" : bg.optString("package", "");
             if (bg != null) {
                 OverlayBubble.update(app, bg.optBoolean("running", false),
-                        bg.optBoolean("recovering", false), bgPkg);
+                        bg.optBoolean("recovering", false), bgPkg,
+                        bg.optString("started_at", ""));
                 maybeScanTakeover(app, bg);
             }
             long now = System.currentTimeMillis();

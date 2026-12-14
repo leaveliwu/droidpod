@@ -94,7 +94,8 @@ final class Webhooks {
     // Agent event types (stage 6). See docs/agent-events.md.
     public static final String[] AGENT_EVENT_TYPES = {
         "bg_display_dropped", "bg_display_recovered",
-        "bg_display_recovery_failed", "bg_takeover_needed", "bg_task_status"
+        "bg_display_recovery_failed", "bg_takeover_needed", "bg_task_status",
+        "bg_user_message"
     };
 
     public static boolean agentEventsEnabled(Context ctx) {
@@ -140,6 +141,45 @@ final class Webhooks {
                 ControlClient.controlCall("POST", "/control/webhook", req, 4000);
             } catch (Exception e) {
                 Log.w(TAG, "agent event handoff failed: " + e.getClass().getSimpleName());
+            }
+        });
+        return true;
+    }
+
+    /**
+     * A message the person typed in the floating capsule for the agent.
+     * The one agent event that carries text, because the person wrote
+     * it for the agent on purpose; every other agent event stays
+     * content-free. Same gate as dispatchAgentEvent. The message is
+     * also queued on the phone (UserMessages) either way, so turning
+     * the bridge off never loses it.
+     */
+    public static boolean dispatchUserMessage(Context ctx, String text, String pkg) {
+        Context app = ctx.getApplicationContext();
+        if (!agentEventsEnabled(app) || !agentEventTypeEnabled(app, "bg_user_message")) {
+            return false;
+        }
+        String url = Prefs.webhookUrl(app);
+        if (url.isEmpty() || Prefs.isPaused(app)) return false;
+        String secret = Prefs.webhookSecret(app);
+        String message = clip(text == null ? "" : text.trim(), UserMessages.MAX_TEXT);
+        if (message.isEmpty()) return false;
+        webhookPool.execute(() -> {
+            try {
+                if (Prefs.isPaused(app)) return;
+                JSONObject agent = new JSONObject();
+                agent.put("type", "bg_user_message");
+                agent.put("timestamp", System.currentTimeMillis() / 1000L);
+                if (pkg != null && !pkg.isEmpty()) agent.put("package", pkg);
+                agent.put("message", message);
+                JSONObject req = new JSONObject();
+                req.put("url", url);
+                req.put("secret", secret);
+                req.put("event", "agent");
+                req.put("agent", agent);
+                ControlClient.controlCall("POST", "/control/webhook", req, 4000);
+            } catch (Exception e) {
+                Log.w(TAG, "user message handoff failed: " + e.getClass().getSimpleName());
             }
         });
         return true;

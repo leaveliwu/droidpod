@@ -73,13 +73,16 @@ type webhookNotification struct {
 
 // webhookRequest is the body of POST /control/webhook.
 // webhookAgentEvent is one agent-bridge event. Detail is a short fixed
-// description; it never carries screen or notification content.
+// description; it never carries screen or notification content. The
+// one exception is Message on bg_user_message: text the person typed
+// in the floating capsule for the agent on purpose.
 type webhookAgentEvent struct {
 	Type      string `json:"type"`
 	Timestamp int64  `json:"timestamp"`
 	Display   int    `json:"display,omitempty"`
 	Package   string `json:"package,omitempty"`
 	Detail    string `json:"detail,omitempty"`
+	Message   string `json:"message,omitempty"`
 }
 
 type webhookRequest struct {
@@ -366,6 +369,10 @@ func webhookBody(req webhookRequest, now time.Time) ([]byte, error) {
 		if ev.Timestamp == 0 {
 			ev.Timestamp = now.Unix()
 		}
+		if ev.Type != "bg_user_message" {
+			ev.Message = "" // only a typed user message may carry text
+		}
+		ev.Message = clipText(ev.Message, 2000)
 		return json.Marshal(struct {
 			Event string `json:"event"`
 			webhookAgentEvent

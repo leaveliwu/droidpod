@@ -85,7 +85,7 @@ func decode(t *testing.T, text string) map[string]any {
 	return m
 }
 
-func TestToolsListCoversAllThirteenTools(t *testing.T) {
+func TestToolsListCoversAllTools(t *testing.T) {
 	app := newApp(t.TempDir(), "http://127.0.0.1:1/rpc", "secret")
 	resp := app.handleRPC(context.Background(), map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
 	tools := resp["result"].(map[string]any)["tools"].([]map[string]any)
@@ -104,8 +104,8 @@ func TestToolsListCoversAllThirteenTools(t *testing.T) {
 			t.Errorf("tool %q has no object input schema", name)
 		}
 	}
-	if len(tools) != 13 || len(listed) != 13 {
-		t.Fatalf("got %d tools (%d distinct), want 13", len(tools), len(listed))
+	if len(tools) != 14 || len(listed) != 14 {
+		t.Fatalf("got %d tools (%d distinct), want 14", len(tools), len(listed))
 	}
 	for name := range toolActions {
 		if !listed[name] {
