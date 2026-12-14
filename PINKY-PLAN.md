@@ -289,3 +289,7 @@ Implemented and built, awaiting on-device pairing verification:
 - Not yet verified: real MIUI adbd pairing, NSD discovery on MIUI,
   wireless-debugging deep link, pairing-dialog behaviour, overnight and
   reboot recovery. Next step is installing this APK and pairing once.
+
+## 阶段 1 真机结果（2026-12-14 20:52，用户截图）
+
+Mi 10S / Android 13 / MIUI：无线调试自配对成功，状态「已连接 · 已配对 · 端口 40737」，验证 shell 身份返回 uid=2000(shell) gid=2000(shell) context=u:r:shell:s0。Pinky wadb 路线在 MIUI 真机成立，阶段 1 完成。下一步阶段 2：scrcpy 虚拟屏生命周期。
