@@ -45,7 +45,7 @@ final class RpcDispatcher {
             "screenshot", "click", "type", "scroll"));
     private static final Set<String> BLOCKED_SCHEMES = new HashSet<>(Arrays.asList(
             "intent", "android-app", "file", "content", "javascript", "data", "about", "blob"));
-    private static final int JOURNAL_SIZE = 5;
+    private static final int JOURNAL_SIZE = 20;
 
     /**
      * One input at a time. A second caller is turned away at once instead of
@@ -216,6 +216,21 @@ final class RpcDispatcher {
             }
             return line;
         }
+    }
+
+    /** Journal as step lines for the floating card, oldest first, latest last. */
+    static java.util.List<String> stepLines() {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        synchronized (journal) {
+            for (JournalEntry e : journal) {
+                String time = new java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.US)
+                        .format(new java.util.Date(e.ts));
+                String mark = "in_flight".equals(e.outcome) ? "…"
+                        : "sent".equals(e.outcome) ? "✓" : "✗ " + e.outcome;
+                out.add(time + " " + e.tool.replace("phone_", "") + " " + e.summary + " " + mark);
+            }
+        }
+        return out;
     }
 
     private static String shorten(String s) {

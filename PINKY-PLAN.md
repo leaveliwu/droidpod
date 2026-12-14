@@ -535,3 +535,29 @@ allowed to carry text; tsfunnel strips message from other types.
 Settings card notes the exception. Awaiting on-device check:
 expanded status, typing without disturbing the main screen, send,
 then agent reads via phone_status and acks.
+
+### Overlay redo after Mika (2026-12-14, user: "copy Mika")
+
+User feedback: ball still glaring, expanded proportions bad,
+tap-to-take-over invites mis-taps, steps not shown, chat box should
+sit beside the preview, not under it.
+
+Mika metrics read from source: ball 40dp in a 56dp window
+(BALL_DP=40+16 shadow room), edge margin 12dp, tucked sliver 20dp
+(SLIVER_DP), snap 220ms; CapsuleFade: idle 3s -> alpha 0.4, touch
+or state change wakes; card 322dp wide, max height 58% of screen
+(CardDocking.SHARE=0.58), radius 22dp, padding 12dp; in-card mini
+preview 104dp wide.
+
+Ours now: collapsed = 40dp dark circle, status dot only (green
+working / amber recovering), unread badge; after 3s idle fades to
+40% and tucks to the edge leaving a 20dp sliver; state change
+(app/unread/last action) or touch untucks and wakes; tap on sliver
+only untucks, second tap expands. Expanded = 322dp card (max
+screen-24dp, height min(360dp, 58% screen)), side-by-side: left
+104dp preview (view-only; take-over only after tapping the 接管
+button, which flips to 交还, reset on collapse), right column =
+status, run time/unread, step list (journal, latest last,
+auto-scroll, HH:mm:ss + tool + summary + outcome mark; journal
+kept 20), message input + send, collapse / close buttons.
+Awaiting on-device check.
