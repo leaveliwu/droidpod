@@ -7,6 +7,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.provider.Settings;
 import android.util.Log;
@@ -41,6 +42,29 @@ final class WadbWatchdog {
     private static volatile boolean started;
     /** Latest human-readable recovery event, shown on the settings card. */
     static volatile String lastEvent = "";
+    // Diagnostics persisted so a process kill (MIUI) does not erase the
+    // evidence: when the watchdog last polled, whether the shell was
+    // connected then, and what its last recovery action did.
+    static final String KEY_DIAG = "wadb_diag";
+    static final String KEY_DIAG_AT = "wadb_diag_at";
+    static final String KEY_WAS_CONNECTED = "wadb_was_connected";
+
+    static void diag(Context app, String what) {
+        lastEvent = what;
+        app.getSharedPreferences(Prefs.PREFS, Context.MODE_PRIVATE).edit()
+                .putString(KEY_DIAG, what)
+                .putLong(KEY_DIAG_AT, System.currentTimeMillis()).apply();
+        Log.i(TAG, "diag: " + what);
+    }
+
+    static String diagSummary(Context app) {
+        SharedPreferences sp = app.getSharedPreferences(Prefs.PREFS, Context.MODE_PRIVATE);
+        long at = sp.getLong(KEY_DIAG_AT, 0);
+        String what = sp.getString(KEY_DIAG, "");
+        if (at == 0 || what.isEmpty()) return "看门狗诊断：暂无记录（新版装好后开始记录）。";
+        return "看门狗诊断 " + new java.text.SimpleDateFormat("MM-dd HH:mm:ss",
+                java.util.Locale.CHINA).format(new java.util.Date(at)) + "：" + what;
+    }
 
     private WadbWatchdog() {
     }
@@ -86,6 +110,8 @@ final class WadbWatchdog {
         long reenableAt = -1;
         boolean notifiedManual = false;
         boolean grantTriedThisEpisode = false;
+        long lastGrantTryAt = 0;
+        boolean firstPoll = true;
         while (true) {
             try {
                 Thread.sleep(POLL_MS);
@@ -125,6 +151,25 @@ final class WadbWatchdog {
                 cancelNotification(app);
                 continue;
             }
+            boolean persistedConnected = app.getSharedPreferences(
+                    Prefs.PREFS, Context.MODE_PRIVATE).getBoolean(KEY_WAS_CONNECTED, false);
+            if (connected != persistedConnected) {
+                app.getSharedPreferences(Prefs.PREFS, Context.MODE_PRIVATE).edit()
+                        .putBoolean(KEY_WAS_CONNECTED, connected).apply();
+            }
+            if (firstPoll) {
+                firstPoll = false;
+                diag(app, "看门狗启动，shell=" + status + "，修改系统设置权限="
+                        + (secureSettingsGranted(app) ? "已授予" : "未授予")
+                        + "，adb_wifi_enabled=" + wirelessDebuggingSetting(app));
+                if (!connected && persistedConnected && on && paired) {
+                    // Process was killed while connected and wireless
+                    // debugging is now off: the live transition was
+                    // missed, so synthesize the drop instead of staying
+                    // silent (2026-12-15 field failure).
+                    wasConnected = true;
+                }
+            }
             if (connected && !wasConnected && dropAt >= 0) {
                 // Recovered: handled by decide() below via dropAge.
             } else if (!connected && wasConnected) {
@@ -132,6 +177,9 @@ final class WadbWatchdog {
                 reenableAt = -1;
                 notifiedManual = false;
                 Log.w(TAG, "wireless debugging connection lost, status=" + status);
+                diag(app, "检测到无线调试掉线（shell=" + status + "，权限="
+                        + (secureSettingsGranted(app) ? "已授予" : "未授予")
+                        + "，adb_wifi_enabled=" + wirelessDebuggingSetting(app) + "）");
                 Webhooks.dispatchAgentEvent(app, "bg_display_dropped", bgDisplay, bgPkg,
                         "wireless debugging dropped; auto-reenable in progress");
             }
@@ -145,7 +193,10 @@ final class WadbWatchdog {
                     notifiedManual);
             switch (action) {
                 case GRANT:
-                    if (!grantTriedThisEpisode) {
+                    // Retry with spacing: one failed pm grant must not
+                    // disable auto-recovery for the life of the process.
+                    if (now - lastGrantTryAt >= 60_000) {
+                        lastGrantTryAt = now;
                         grantTriedThisEpisode = true;
                         requestGrant(app, true);
                     }
@@ -153,10 +204,12 @@ final class WadbWatchdog {
                 case REENABLE:
                     reenableAt = now;
                     if (reenableWirelessDebugging(app)) {
-                        lastEvent = "无线调试被系统关闭，已自动重新打开，等待端口恢复…";
+                        diag(app, "已写入 adb_wifi_enabled=1 并读回确认，等待端口恢复…");
                     } else {
-                        lastEvent = "无线调试被系统关闭，自动重开失败（系统拒绝写入设置），"
-                                + "请点「打开无线调试」手动打开。";
+                        diag(app, "自动重开失败：写入 adb_wifi_enabled 被拒或读回不是 1"
+                                + "（权限=" + (secureSettingsGranted(app) ? "已授予" : "未授予")
+                                + "，读回=" + wirelessDebuggingSetting(app)
+                                + "），请手动打开无线调试。");
                         if (dropAt >= 0 && !notifiedManual) {
                             notifiedManual = true;
                             notifyManual(app);
@@ -168,8 +221,8 @@ final class WadbWatchdog {
                     break;
                 case NOTIFY_MANUAL:
                     notifiedManual = true;
-                    lastEvent = "后台屏幕已断开：无线调试已关闭，自动恢复未成功，"
-                            + "请点「打开无线调试」手动打开。";
+                    diag(app, "自动恢复超时（shell=" + status + "，adb_wifi_enabled="
+                            + wirelessDebuggingSetting(app) + "），已通知手动打开。");
                     notifyManual(app);
                     Webhooks.dispatchAgentEvent(app, "bg_display_recovery_failed",
                             bgDisplay, bgPkg, "auto-recovery timed out; manual action needed");
@@ -179,7 +232,7 @@ final class WadbWatchdog {
                     reenableAt = -1;
                     notifiedManual = false;
                     grantTriedThisEpisode = false;
-                    lastEvent = "无线调试已恢复，后台屏幕自动重开中。";
+                    diag(app, "无线调试已恢复连接，后台屏幕自动重开中。");
                     notifyRecovered(app);
                     Webhooks.dispatchAgentEvent(app, "bg_display_recovered",
                             bgDisplay, bgPkg, "wireless debugging reconnected; reopening");
@@ -201,21 +254,21 @@ final class WadbWatchdog {
                     && res.optBoolean("ok", false);
             boolean held = secureSettingsGranted(app);
             if (grant) {
-                lastEvent = ok && held
+                diag(app, ok && held
                         ? "已通过 shell 授予「修改系统设置」权限，无线调试被关时可自动重开。"
                         : "授予「修改系统设置」权限失败："
                                 + (res == null ? "本机服务未响应" : res.optString("error", "未知错误"))
-                                + "。无线调试被关时需要手动重开。";
+                                + "。无线调试被关时需要手动重开。");
             } else {
-                lastEvent = ok && !held
+                diag(app, ok && !held
                         ? "已撤销「修改系统设置」权限，无线调试被关时需手动重开。"
                         : "撤销权限失败："
-                                + (res == null ? "本机服务未响应" : res.optString("error", "未知错误"));
+                                + (res == null ? "本机服务未响应" : res.optString("error", "未知错误")));
             }
             Log.i(TAG, "secure settings grant=" + grant + " ok=" + ok + " held=" + held);
             return ok && held == grant;
         } catch (Exception e) {
-            lastEvent = (grant ? "授予" : "撤销") + "「修改系统设置」权限失败：连不上本机服务。";
+            diag(app, (grant ? "授予" : "撤销") + "「修改系统设置」权限失败：连不上本机服务。");
             return false;
         }
     }
@@ -227,6 +280,12 @@ final class WadbWatchdog {
      */
     static boolean reenableWirelessDebugging(Context app) {
         try {
+            if (wirelessDebuggingSetting(app) == 1) {
+                // Setting says on but no port: cycle it so the system
+                // observer re-triggers adbd wifi instead of no-op.
+                Settings.Global.putInt(app.getContentResolver(), "adb_wifi_enabled", 0);
+                try { Thread.sleep(1500); } catch (InterruptedException ignored) { }
+            }
             boolean wrote = Settings.Global.putInt(
                     app.getContentResolver(), "adb_wifi_enabled", 1);
             int readBack = Settings.Global.getInt(

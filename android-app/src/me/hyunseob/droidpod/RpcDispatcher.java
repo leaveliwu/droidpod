@@ -321,6 +321,14 @@ final class RpcDispatcher {
             autoUnlock.put("enabled", UnlockStore.enabled(ctx));
             autoUnlock.put("failures", UnlockStore.failures(ctx));
             out.put("auto_unlock", autoUnlock);
+            // Fork: wireless-debugging recovery diagnostics, so the agent
+            // can see grant state and the watchdog's last action instead
+            // of guessing why auto-recovery did or did not fire.
+            JSONObject wadbDiag = new JSONObject();
+            wadbDiag.put("secure_settings_granted", WadbWatchdog.secureSettingsGranted(ctx));
+            wadbDiag.put("adb_wifi_enabled", WadbWatchdog.wirelessDebuggingSetting(ctx));
+            wadbDiag.put("last_watchdog_event", WadbWatchdog.diagSummary(ctx));
+            out.put("wadb_recovery", wadbDiag);
             String fg = ax != null ? ax.foregroundPackage() : PhoneAccessibilityService.lastPackage;
             int rate = Humanize.actionsLastMinute(fg);
             if (rate > Humanize.RATE_SOFT_LIMIT) {

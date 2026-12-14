@@ -881,7 +881,7 @@ public class MainActivity extends Activity {
         revoke.setOnClickListener(v -> setSecureSettingsGrant(false));
         card.addView(revoke, topMargin(8));
 
-        permDetailText = text("", 12, TEXT_DIM, false);
+        permDetailText = text(WadbWatchdog.diagSummary(this), 12, TEXT_DIM, false);
         permDetailText.setLineSpacing(dp(2), 1f);
         permDetailText.setTextIsSelectable(true);
         card.addView(permDetailText, topMargin(10));
@@ -988,6 +988,7 @@ public class MainActivity extends Activity {
                     + "（系统开关 adb_wifi_enabled="
                     + WadbWatchdog.wirelessDebuggingSetting(this) + "）");
         }
+        if (permDetailText != null) permDetailText.setText(WadbWatchdog.diagSummary(this));
         TextView secure = permStatusTexts.get("secure");
         if (secure != null) {
             boolean granted = WadbWatchdog.secureSettingsGranted(this);
