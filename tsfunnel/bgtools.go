@@ -29,7 +29,7 @@ var displayTools = map[string]bool{
 var displayProp = map[string]any{
 	"type":        "string",
 	"enum":        []string{"main", "background"},
-	"description": "Which display to act on. Default \"main\", the phone's own screen. \"background\" is the hidden virtual display (Background screen in DroidPod settings): the app runs there while the main screen stays the user's. It opens automatically once it has been set up and tested once in settings; phone_status reports it under background_display.",
+	"description": "Which display to act on. Prefer \"background\" for agent work: the hidden virtual display (Background screen in DroidPod settings), where the app runs while the main screen stays the user's and is not disturbed. It opens automatically once set up and tested once in settings; phone_status reports it under background_display, and if it cannot be opened the call fails with background_display_unavailable (ask the user to check those settings rather than silently switching to main). Default \"main\" is the phone's own screen; use it only when the task must happen there. node_ids and screenshot coordinates belong to the display they came from and do not transfer between displays. Only phone_get_tree, phone_screenshot, phone_click, phone_type, phone_scroll, phone_wait and phone_open_app accept \"background\"; other tools return unsupported_display_action.",
 }
 
 // prepareDisplay validates and strips the display argument. It reports

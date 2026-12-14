@@ -2,24 +2,72 @@
 
 # MCP tools
 
-13 tools. Results are compact text: a one-line JSON verdict, then (for anything that shows the screen) one
+15 tools. Results are compact text: a one-line JSON verdict, then (for anything that shows the screen) one
 line per node.
 
 | Tool | What it does |
 | --- | --- |
-| `phone_status` | Screen / lock / keyboard state, `screen_size`, `foreground_package`, top windows, service health (`battery_optimization_ignored`, `post_notifications_granted`, `issues[]` when setup needs attention), `network_mode`, `sensitive_app_active`, and `last_actions` (the 5 most recent inputs with their outcome) |
-| `phone_get_tree` | The current screen as a compact tree (`format: "json"` for one object per node). `only_interactive`, `max_nodes` |
-| `phone_screenshot` | Visual fallback for canvases, WebViews and images: a JPEG plus the real screen dimensions. Android 11+ |
-| `phone_wait` | Wait up to 10 s for `text`, `text_gone` (optional `exact: true`) and/or `package`, then return the screen. Use instead of polling |
-| `phone_click` | Click by `node_id`, `text`, `res_id`, or `x`/`y` (`coord_space: "screenshot"` for image pixels); `long_click`. Never delivered twice |
-| `phone_type` | Set the text of the focused field or of `node_id` (any Unicode); `append`, `submit` (the field's IME action) |
-| `phone_scroll` | Scroll by `direction`, keep going `until_text` is visible (optional `exact: true`), or swipe between coordinates |
-| `phone_global_action` | `back`, `home`, `recents`, `notifications`, `wake` |
-| `phone_list_apps` | Installed launchable apps, optionally filtered by `query` |
-| `phone_open_app` | Launch by package or display name; `launched` reports whether it reached the foreground |
-| `phone_open_url` | Open an `http(s)` URL (app schemes need `allow_deep_link: true`; `intent:`, `file:`, `content:` are refused) |
-| `phone_notifications` | Notifications captured in real time, screen on or off; replyable ones carry a `reply_key` |
+| `phone_status` | Screen / lock / keyboard state, `screen_size`, `foreground_package`, top windows, service health (`battery_optimization_ignored`, `post_notifications_granted`, `issues[]` when setup needs attention), `sensitive_app_active`, `screen_lease`, `background_display`, `last_actions` (the 5 most recent inputs with their outcome), and unread `user_messages` from the floating capsule |
+| `phone_get_tree` | One display's current screen as a compact tree (`format: "json"` for one object per node). `only_interactive`, `max_nodes`, `display` |
+| `phone_screenshot` | Visual fallback for canvases, WebViews and images: a JPEG plus the real screen dimensions. Android 11+. `display` |
+| `phone_wait` | Wait up to 10 s for `text`, `text_gone` (optional `exact: true`) and/or `package` on one display, then return the screen. Use instead of polling. `display` |
+| `phone_click` | Click by `node_id`, `text`, `res_id`, or `x`/`y` (`coord_space: "screenshot"` for image pixels); `long_click`, `display`. Never delivered twice |
+| `phone_type` | Set the text of the focused field or of `node_id` (any Unicode); `append`, `submit` (the field's IME action), `display` |
+| `phone_scroll` | Scroll by `direction`, keep going `until_text` is visible (optional `exact: true`), or swipe between coordinates. `display` |
+| `phone_global_action` | Main display only: `back`, `home`, `recents`, `notifications`, `wake` (`wake` cannot unlock) |
+| `phone_list_apps` | Installed launchable apps, optionally filtered by `query` (10-minute cache; aliases such as 备忘录/`notes` resolve to the phone's label) |
+| `phone_open_app` | Launch by package or display name; `launched` reports whether it reached the foreground of the chosen display. `display` |
+| `phone_open_url` | Main display only: open an `http(s)` URL (app schemes need `allow_deep_link: true`; `intent:`, `file:`, `content:` are refused) |
+| `phone_notifications` | Notifications captured in real time, screen on or off; `package_filter`, `only_replyable`; replyable ones carry a `reply_key` |
 | `phone_reply_notification` | Answer through a notification's inline reply without opening the app; `operation_id`, `allow_duplicate` |
+| `phone_ack_messages` | Mark capsule `user_messages` read after acting on them (`ids`, or omit to ack all); clears the unread badge |
+| `phone_wait_event` | Long-poll agent events instead of polling `phone_status`: hold the call open, loop with `since=cursor` |
+
+## The `display` parameter: background first
+
+Seven tools accept `display`: `phone_get_tree`, `phone_screenshot`, `phone_click`, `phone_type`,
+`phone_scroll`, `phone_wait` and `phone_open_app`.
+
+- `display: "background"` is the hidden virtual display (Background screen in DroidPod settings). The app
+  runs there while the main screen stays the user's, so agents should prefer it for screen work and use
+  the main screen only when the task must happen there. It opens automatically once it has been set up and
+  tested once in settings; `phone_status.background_display` reports `running`, `display_id`, the package
+  last started there, and `enabled`/`paired`/`shell_status`.
+- `display: "main"` (the default) is the phone's own screen.
+- `phone_global_action` and `phone_open_url` are main-only: passing `display: "background"` to them (or to
+  any other tool without the parameter) returns `not_sent` / `unsupported_display_action`. To browse in
+  the background, open the browser with `phone_open_app` + `display: "background"` and navigate there.
+- If the background display cannot be opened, the call fails with `background_display_unavailable` and
+  nothing ran there. The fix is on the phone (Background screen switch on, wireless debugging on and
+  paired, test button tapped once); agents should ask the user rather than silently taking over the main
+  screen.
+- `node_id`s and screenshot coordinates belong to the display they came from. A `node_id` is valid only
+  for the latest tree **of that display**; an older or cross-display id fails with `stale_node` plus a
+  fresh tree.
+
+## Long connection and capsule messages
+
+`phone_wait_event` replaces polling. Hold the call open (default 50 s, max 120 s); it returns the moment
+an event lands, with `events[]`, `cursor`, `timed_out` and `waited_ms`. Loop by calling again with
+`since=cursor`; on `timed_out` with no events, just call again. `since=0` replays the kept backlog, and
+`types` filters which events are returned (the cursor still advances past filtered-out events). A held
+wait does not block other tools. Events flow only while the Agent event bridge switch is on in the phone
+settings; no webhook URL is needed for this tool.
+
+| Event | Meaning | What the agent should do |
+| --- | --- | --- |
+| `bg_user_message` | The person typed a message for the agent in the floating capsule; carries `message` | Act on it, then ack with `phone_ack_messages` |
+| `bg_display_dropped` | The background display / wireless debugging dropped | Wait for recovery or check `phone_status.background_display` |
+| `bg_display_recovered` | Wireless debugging reconnected; background display reopening | Re-read the background screen before acting (`node_id`s from before are stale) |
+| `bg_display_recovery_failed` | Auto-recovery was refused or timed out | Ask the user to re-enable wireless debugging |
+| `bg_takeover_needed` | Background app shows a login / captcha / payment / password screen | Ask the user to take over; do not enter credentials or solve captchas |
+| `bg_task_status` | Reserved for background task status changes | — |
+
+`gap: true` means events were missed (log overflow or server restart): resync `user_messages` via
+`phone_status`, then continue from `cursor`. Unread capsule messages also appear in
+`phone_status.user_messages` (oldest first); reading status does not mark them read.
+`phone_ack_messages` with `ids` acks only those, without `ids` acks all unread, and returns the `acked`
+count plus the remaining unread messages. Ack only messages that have actually been handled.
 
 ## The outcome contract
 
@@ -48,27 +96,35 @@ windows: system com.android.systemui [0,0,1080,91] | app com.android.settings "S
 - `phone_click`, `phone_type`, `phone_scroll`, `phone_open_app`, `phone_open_url` and `phone_global_action`
   wait for the screen to settle and return the new tree with `window_changed` / `app_changed`
   (`return_tree: false` skips both), so there is no need to call `phone_get_tree` after them.
-- A `node_id` embeds the generation of the tree it came from and is valid only for the latest tree. An older
-  id, a node that left the active window, or a recycled list row fails with `not_sent` / `stale_node` plus a
-  fresh tree.
+- A `node_id` embeds the generation of the tree it came from and is valid only for the latest tree of its
+  display. An older id, an id from the other display, a node that left the active window, or a recycled
+  list row fails with `not_sent` / `stale_node` plus a fresh tree.
 - Hint text is reported as `hint`, never as content.
 - If an allowed input lands in a protected app (a tap on its launcher icon, a link), the input is still
   `sent`, but the screen comes back empty with `error=blocked_app`.
 
-## Safety behaviors
+## Safety behaviors and main error codes
 
 - **Click:** several distinct targets for one `text` → `ambiguous_selector` with `candidates[]` instead of
   a guess. A coordinate tap under a heads-up notification, the status bar or another overlay → `obscured`.
-  Locked phone → `device_locked`.
+  Locked phone → `device_locked`; no tool can unlock the phone, and `wake` only turns the screen on.
 - **Type:** only the focused field or an explicit `node_id`; otherwise `no_focused_field` with candidates.
   Existing text is replaced and returned as `value_before`. `submit` runs only a real IME action; a
   multiline chat box answers `submit_sent: false`, `submit_reason: "no_ime_action"` rather than inserting a
   newline, so the agent clicks the app's send button instead.
+- **Open app:** name resolution never guesses. Several matches → `ambiguous_app` with
+  `candidates[].package`; no match → `app_not_found`, with the closest `candidates[]` when any exist (then
+  check `phone_list_apps`). Common aliases resolve to the phone's actual label (备忘录/`notes` → 笔记,
+  `gallery` → 相册, `settings` → 设置). The app list behind this is cached for 10 minutes; a failed lookup
+  forces one refresh, so a just-installed app is found on retry. If a MIUI permission prompt intercepts
+  the launch, `launched: false` comes with `permission_intercepted`: the user opens the app once on the
+  main screen and grants the permission, then the agent retries.
 - **Notification reply:** the `reply_key` is bound to the conversation and re-checked against the live
   notification before sending (`notification_changed` / `notification_gone`). The same message to the same
   conversation within 60 s is refused (`duplicate_suspected`) unless `allow_duplicate`; `operation_id`
   makes retries idempotent, belongs to the client that chose it and stands for one message (another
   message under the same id is refused with `operation_id_conflict`); `app_acknowledged` says whether the app updated its notification within 2 s.
-- **Protections:** `blocked_app` and `blocked_notification` (Sensitive App Guard), `protected_ui` (DroidPod's own screen) and, over
+- **Protections:** `blocked_app` and `blocked_notification` (Sensitive App Guard, on the main and the
+  background display alike), `protected_ui` (DroidPod's own screen) and, over
   HTTP, `503 server_paused` are refusals by design. Each `hint` says how to move on; none of them can be
-  switched off through MCP.
+  switched off through MCP, and agents must not try another capture or input method to bypass them.
