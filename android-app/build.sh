@@ -136,11 +136,16 @@ echo "[1/6] aapt2 compile..."
 "$BT/aapt2" compile --dir "$DIR/res" -o "$BUILD/res.zip"
 
 echo "[2/6] aapt2 link..."
+ASSETS_ARGS=()
+if [ -d "$DIR/assets" ]; then
+  ASSETS_ARGS=(-A "$DIR/assets")
+fi
 "$BT/aapt2" link \
   -o "$BUILD/unaligned.apk" \
   -I "$ANDROID_JAR" \
   --manifest "$DIR/AndroidManifest.xml" \
   --java "$BUILD/gen" \
+  "${ASSETS_ARGS[@]}" \
   "$BUILD/res.zip"
 
 echo "[3/6] javac..."

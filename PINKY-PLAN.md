@@ -293,3 +293,45 @@ Implemented and built, awaiting on-device pairing verification:
 ## 阶段 1 真机结果（2026-12-14 20:52，用户截图）
 
 Mi 10S / Android 13 / MIUI：无线调试自配对成功，状态「已连接 · 已配对 · 端口 40737」，验证 shell 身份返回 uid=2000(shell) gid=2000(shell) context=u:r:shell:s0。Pinky wadb 路线在 MIUI 真机成立，阶段 1 完成。下一步阶段 2：scrcpy 虚拟屏生命周期。
+
+## Stage 2 status (2026-12-14)
+
+Implemented and built, awaiting on-device verification:
+
+- scrcpy server v5.0.1 jar (733,930 bytes, same version Pinky bundles,
+  taken from Pinky's tree at commit 0782f49) ships in APK assets with its
+  Apache-2.0 LICENSE beside it; NOTICE credits Genymobile/scrcpy and
+  Pinky. build.sh now passes `-A android-app/assets` to aapt2 link.
+- `tsfunnel/wadb/sync.go` adds adb sync PUSH/STAT (adapted from Pinky's
+  adb/sync.go, Apache-2.0 header) and `Manager.Open` for arbitrary
+  service streams.
+- `tsfunnel/bgdisplay.go`: one background session at a time (repeat
+  start returns the running one). Pushes the jar once to a
+  content-named path in /data/local/tmp, hard-links a per-run name (the
+  server deletes the jar it runs from), launches it as shell via
+  app_process with new_display=<main size/dpi>,
+  vd_system_decorations=false, display_ime_policy=local,
+  keep_active=true, max_size=1280, 30 fps, 4 Mbps. Connects video then
+  control sockets (dummy byte, device-name + codec headers), waits for
+  the "New display: … (id=N)" log line, starts the app via the scrcpy
+  start-app control message and checks it landed on that display.
+  Video packets are parsed, counted and discarded so the server never
+  blocks on an unread socket; server exit is detected via the shell
+  stream ending and reported in status.
+- Control ops bg_start / bg_stop / bg_status on POST /control/wadb;
+  turning the feature off, forget-pairing and Revoke All all stop the
+  session first.
+- Settings card gains 测试后台屏幕 / 关闭后台屏幕 buttons. Test extracts
+  the jar from assets to private storage, sends the main display's real
+  metrics, opens the display with com.miui.calculator, then probes
+  accessibility (getWindowsOnAllDisplays, counts only, no node text)
+  once a second for up to 10 s (launch grace) and shows display id,
+  video bytes received, window/node counts and whether the calculator
+  is on that display.
+- Verified here: go vet, go test ./... (incl. new bgdisplay log-parse
+  tests), full APK build via ./build-local.sh (23,853,564 bytes, assets
+  present in the APK).
+- Not yet verified on device: jar push to /data/local/tmp on MIUI,
+  scrcpy server start as shell via wadb, virtual display creation,
+  calculator landing on it, accessibility seeing the display,
+  close/reopen leaving no orphan server, screen-off behaviour.

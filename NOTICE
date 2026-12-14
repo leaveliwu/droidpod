@@ -5,11 +5,20 @@ This product includes software developed by DIYgod and contributors
 (Pinky, https://github.com/DIYgod/pinky).
 
 The files under tsfunnel/wadb/ are copied or adapted from Pinky's
-internal/driver/android/wadb/ package at commit 0782f49. Each such file
+internal/driver/android/wadb/ package at commit 0782f49 (sync.go from
+internal/driver/android/adb/sync.go at the same commit). Each such file
 carries its own header stating its origin and, where it differs from
 the original, what was changed. Those files are licensed under the
 Apache License, Version 2.0, not under this project's MIT license
 (see LICENSE, which covers the rest of this repository).
+
+This product includes the scrcpy server (version 5.0.1) by Genymobile,
+as android-app/assets/scrcpy-server-v5.0.1.jar, taken from Pinky's tree
+(internal/driver/android/scrcpy/server/) at commit 0782f49. It is
+licensed under the Apache License, Version 2.0; its license text ships
+beside it as android-app/assets/LICENSE-scrcpy.txt. The background
+display session code in tsfunnel/bgdisplay.go follows the protocol as
+implemented by Pinky's internal/driver/android/scrcpy package.
 
 Apache License, Version 2.0 — summary of the terms that apply to
 tsfunnel/wadb/ (the full text is at

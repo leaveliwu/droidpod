@@ -224,6 +224,7 @@ func (a *App) controlHandler() http.Handler {
 		// Revoke All cuts every remote access path, the shell included:
 		// turn wadb off and drop its connection. The pairing key stays,
 		// so turning it back on needs no new pairing code.
+		a.bg.stop()
 		if a.wadb != nil {
 			_ = a.wadb.SetOn(false)
 			a.wadb.Close()
@@ -328,9 +329,14 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Op   string `json:"op"`
-		Port int    `json:"port"`
-		Code string `json:"code"`
+		Op      string `json:"op"`
+		Port    int    `json:"port"`
+		Code    string `json:"code"`
+		JarPath string `json:"jar_path"`
+		Width   int    `json:"width"`
+		Height  int    `json:"height"`
+		DPI     int    `json:"dpi"`
+		Package string `json:"package"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
 		writeControlJSON(w, http.StatusBadRequest, a.wadbResponse(errors.New("invalid_json"), nil))
@@ -343,6 +349,7 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 	case "on":
 		err = a.wadb.SetOn(true)
 	case "off":
+		a.bg.stop()
 		err = a.wadb.SetOn(false)
 	case "port":
 		err = a.wadb.SetPort(body.Port)
@@ -355,7 +362,15 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 		err = a.wadb.Pair(ctx, body.Port, body.Code)
 		cancel()
 	case "forget":
+		a.bg.stop()
 		err = a.wadb.Forget()
+	case "bg_start":
+		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		_, err = a.bg.start(ctx, a.wadb, body.JarPath, body.Width, body.Height, body.DPI, body.Package)
+		cancel()
+	case "bg_stop":
+		a.bg.stop()
+	case "bg_status":
 	case "shell_id":
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		var out string
@@ -395,6 +410,7 @@ func (a *App) wadbResponse(err error, shellID *string) map[string]any {
 	if shellID != nil {
 		resp["shell_id"] = *shellID
 	}
+	resp["bg"] = a.bg.status()
 	return resp
 }
 

@@ -270,6 +270,17 @@ const shellWait = 30 * time.Second
 // maxShellOutput bounds what Shell returns; longer output is cut off.
 const maxShellOutput = 64 << 10
 
+// Open opens one adb service stream (for example "shell:…",
+// "localabstract:…") over the connection, connecting first when there
+// is none. The caller owns the returned stream.
+func (m *Manager) Open(ctx context.Context, service string) (net.Conn, error) {
+	c, err := m.connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.Open(ctx, service)
+}
+
 // Shell runs one shell command on the phone over the connection,
 // connecting first when there is none, and returns its output (stdout and
 // stderr together, as adbd's shell: service sends them), cut off at

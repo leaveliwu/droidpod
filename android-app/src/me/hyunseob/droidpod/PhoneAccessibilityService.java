@@ -411,6 +411,57 @@ public class PhoneAccessibilityService extends AccessibilityService {
         return BridgeService.PACKAGE.equals(windowPackage(w));
     }
 
+    /**
+     * Stage 2 probe: can accessibility see the background display?
+     * Counts only — window count, node count, whether the expected
+     * package is present. No node text is read, so the Sensitive App
+     * Guard invariants are untouched.
+     */
+    public static String probeDisplay(int displayId, String expectedPackage) {
+        PhoneAccessibilityService s = instance;
+        if (s == null) return "无障碍服务未运行";
+        try {
+            android.util.SparseArray<List<AccessibilityWindowInfo>> all =
+                    s.getWindowsOnAllDisplays();
+            List<AccessibilityWindowInfo> ws = all == null ? null : all.get(displayId);
+            if (ws == null || ws.isEmpty()) {
+                StringBuilder known = new StringBuilder();
+                if (all != null) {
+                    for (int i = 0; i < all.size(); i++) {
+                        if (known.length() > 0) known.append(", ");
+                        known.append(all.keyAt(i));
+                    }
+                }
+                return "无障碍还没跟踪到 display " + displayId
+                        + "（已知 display：" + (known.length() == 0 ? "无" : known) + "）";
+            }
+            int nodes = 0;
+            boolean found = false;
+            for (AccessibilityWindowInfo w : ws) {
+                AccessibilityNodeInfo root = w.getRoot();
+                if (root == null) continue;
+                if (expectedPackage != null && root.getPackageName() != null
+                        && expectedPackage.contentEquals(root.getPackageName())) {
+                    found = true;
+                }
+                nodes += countNodes(root, 0);
+            }
+            return "无障碍读到 display " + displayId + "：" + ws.size() + " 个窗口、约 "
+                    + nodes + " 个节点，计算器" + (found ? "在该屏上" : "未出现");
+        } catch (Exception e) {
+            return "无障碍探针失败：" + e;
+        }
+    }
+
+    private static int countNodes(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > 40) return 0;
+        int n = 1;
+        for (int i = 0; i < node.getChildCount() && n < 5000; i++) {
+            n += countNodes(node.getChild(i), depth + 1);
+        }
+        return n;
+    }
+
     private List<AccessibilityWindowInfo> windowsSafe() {
         try {
             List<AccessibilityWindowInfo> ws = getWindows();

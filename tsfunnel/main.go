@@ -107,6 +107,7 @@ type App struct {
 	// debugging (see the wadb package). It is set in main; nil in tests
 	// that do not exercise it, and the control handler refuses then.
 	wadb     *wadb.Manager
+	bg       bgDisplay
 	net      *networkManager
 	watchdog atomic.Pointer[tsWatchdog]
 }

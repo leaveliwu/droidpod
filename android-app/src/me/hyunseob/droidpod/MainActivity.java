@@ -50,6 +50,10 @@ import android.widget.ScrollView;
 import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
+import android.util.DisplayMetrics;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.HashSet;
@@ -183,6 +187,8 @@ public class MainActivity extends Activity {
     private Button wadbPairButton;
     private Button wadbShellButton;
     private Button wadbForgetButton;
+    private Button bgTestButton;
+    private Button bgStopButton;
     private int wadbTick;
     private boolean wadbPollBusy;
     private boolean wadbToggleBusy;
@@ -890,6 +896,12 @@ public class MainActivity extends Activity {
         wadbForgetButton.setOnClickListener(v -> confirmForgetWadb());
         card.addView(buttonRow(wadbShellButton, wadbForgetButton), topMargin(14));
 
+        bgTestButton = button("测试后台屏幕", true);
+        bgTestButton.setOnClickListener(v -> testBackgroundScreen());
+        bgStopButton = button("关闭后台屏幕", false);
+        bgStopButton.setOnClickListener(v -> stopBackgroundScreen());
+        card.addView(buttonRow(bgTestButton, bgStopButton), topMargin(10));
+
         wadbDetailText = text("", 12, TEXT_DIM, false);
         wadbDetailText.setLineSpacing(dp(2), 1f);
         wadbDetailText.setTextIsSelectable(true);
@@ -1118,6 +1130,119 @@ public class MainActivity extends Activity {
             }
             pollWadbStatus();
         });
+    }
+
+    // Stage 2: open the scrcpy background display with the calculator on
+    // it and report what accessibility can see there. The jar ships in
+    // assets; it is extracted to private storage and the Go side pushes
+    // it to /data/local/tmp over the wadb connection.
+    private void testBackgroundScreen() {
+        if (!wadbSwitch.isChecked()) {
+            setWadbDetail("先打开上面的开关，并确认状态是已连接。");
+            return;
+        }
+        setEnabled(bgTestButton, false);
+        setWadbDetail("正在开后台屏幕（推 jar、起 scrcpy、启动计算器）…");
+        new Thread(() -> {
+            String jarPath;
+            try {
+                jarPath = extractScrcpyJar();
+            } catch (Exception e) {
+                runOnUiThread(() -> {
+                    setEnabled(bgTestButton, true);
+                    setWadbDetail("解出 scrcpy jar 失败：" + e);
+                });
+                return;
+            }
+            DisplayMetrics dm = new DisplayMetrics();
+            getWindowManager().getDefaultDisplay().getRealMetrics(dm);
+            JSONObject body = wadbBody("bg_start");
+            try {
+                body.put("jar_path", jarPath)
+                        .put("width", dm.widthPixels)
+                        .put("height", dm.heightPixels)
+                        .put("dpi", dm.densityDpi)
+                        .put("package", "com.miui.calculator");
+            } catch (Exception ignored) {
+            }
+            JSONObject res = null;
+            Exception err = null;
+            try {
+                res = ControlClient.controlCall("POST", "/control/wadb", body, 70000);
+            } catch (Exception e) {
+                err = e;
+            }
+            JSONObject r = res;
+            Exception er = err;
+            runOnUiThread(() -> {
+                setEnabled(bgTestButton, true);
+                if (!wadbOk(r, er)) {
+                    setWadbDetail("开后台屏幕失败：" + wadbError(r, er));
+                    pollWadbStatus();
+                    return;
+                }
+                JSONObject bg = r.optJSONObject("bg");
+                int displayId = bg == null ? -1 : bg.optInt("display_id", -1);
+                StringBuilder sb = new StringBuilder();
+                sb.append("后台屏幕已开：display ").append(displayId)
+                        .append("，计算器已启动到该屏，主屏不受影响。\n");
+                if (bg != null) {
+                    sb.append("scrcpy server 运行中，视频流已收 ")
+                            .append(bg.optLong("video_kb", 0)).append(" KB。\n");
+                }
+                setWadbDetail(sb.toString());
+                probeBackgroundDisplay(displayId, sb);
+                pollWadbStatus();
+            });
+        }, "bg-test").start();
+    }
+
+    // Accessibility may need a few seconds to track the new display
+    // (Pinky's launch grace); probe once a second for up to 10 s.
+    private void probeBackgroundDisplay(int displayId, StringBuilder prefix) {
+        new Thread(() -> {
+            String result = "";
+            for (int i = 0; i < 10; i++) {
+                result = PhoneAccessibilityService.probeDisplay(displayId, "com.miui.calculator");
+                if (result.contains("计算器在该屏上")) break;
+                try {
+                    Thread.sleep(1000);
+                } catch (InterruptedException e) {
+                    break;
+                }
+            }
+            String text = prefix + result;
+            runOnUiThread(() -> setWadbDetail(text));
+        }, "bg-probe").start();
+    }
+
+    private void stopBackgroundScreen() {
+        setEnabled(bgStopButton, false);
+        setWadbDetail("正在关闭后台屏幕…");
+        wadbCall(wadbBody("bg_stop"), 10000, (res, err) -> {
+            setEnabled(bgStopButton, true);
+            if (wadbOk(res, err)) {
+                applyWadbStatus(res);
+                setWadbDetail("后台屏幕已关闭，scrcpy server 已停，虚拟屏消失。");
+            } else {
+                setWadbDetail("关闭失败：" + wadbError(res, err));
+            }
+            pollWadbStatus();
+        });
+    }
+
+    private String extractScrcpyJar() throws Exception {
+        File out = new File(getFilesDir(), "scrcpy-server-v5.0.1.jar");
+        try (InputStream in = getAssets().open("scrcpy-server-v5.0.1.jar")) {
+            if (out.length() == in.available()) return out.getAbsolutePath();
+        }
+        try (InputStream in = getAssets().open("scrcpy-server-v5.0.1.jar");
+             FileOutputStream fos = new FileOutputStream(out)) {
+            byte[] buf = new byte[64 * 1024];
+            int n;
+            while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
+        }
+        return out.getAbsolutePath();
     }
 
     private View buildRestrictedHint() {

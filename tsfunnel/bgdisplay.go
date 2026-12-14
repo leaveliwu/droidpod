@@ -1,0 +1,433 @@
+package main
+
+// Stage 2 of the Pinky port (see PINKY-PLAN.md): the scrcpy background
+// display lifecycle, minimal end to end. The scrcpy server jar ships in
+// the APK assets (v5.0.1, the version Pinky bundles; Apache-2.0, its
+// LICENSE is in assets next to it); the app extracts it and hands the
+// path over the sealed control link. Here it is pushed to
+// /data/local/tmp over the wadb connection and run as the shell user
+// with new_display, which creates a trusted virtual display an ordinary
+// app cannot. The video stream is read and discarded (counted) so the
+// server never blocks on an unread socket; showing it is stage 5.
+// Protocol details (server arguments, socket order, dummy byte, device
+// name header, start-app control message, log lines) follow Pinky's
+// internal/driver/android/scrcpy at commit 0782f49 and
+// internal/driver/android/local/background.go.
+
+import (
+	"bufio"
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io"
+	"log"
+	"net"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/HyunSeob/droidpod/tsfunnel/wadb"
+)
+
+const scrcpyVersion = "5.0.1"
+const bgJarDir = "/data/local/tmp"
+
+// bgDisplay is the one background display session, if any.
+type bgDisplay struct {
+	mu      sync.Mutex
+	sess    *bgSession
+	lastErr string
+}
+
+type bgSession struct {
+	scid      uint32
+	displayID int
+	pkg       string
+	startedAt time.Time
+
+	shell   net.Conn
+	video   net.Conn
+	control net.Conn
+
+	mu         sync.Mutex
+	logs       []string
+	videoBytes int64
+	packets    int64
+	exited     chan struct{}
+	closeOnce  sync.Once
+}
+
+type bgStatus struct {
+	Running   bool   `json:"running"`
+	DisplayID int    `json:"display_id,omitempty"`
+	Package   string `json:"package,omitempty"`
+	VideoKB   int64  `json:"video_kb,omitempty"`
+	Packets   int64  `json:"packets,omitempty"`
+	StartedAt string `json:"started_at,omitempty"`
+	LastLog   string `json:"last_log,omitempty"`
+	Error     string `json:"error,omitempty"`
+}
+
+func (b *bgDisplay) status() bgStatus {
+	b.mu.Lock()
+	s := b.sess
+	lastErr := b.lastErr
+	b.mu.Unlock()
+	if s == nil {
+		return bgStatus{Running: false, Error: lastErr}
+	}
+	select {
+	case <-s.exited:
+		return bgStatus{Running: false, DisplayID: s.displayID, Package: s.pkg,
+			LastLog: s.lastLog(), Error: "scrcpy server exited"}
+	default:
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return bgStatus{
+		Running:   true,
+		DisplayID: s.displayID,
+		Package:   s.pkg,
+		VideoKB:   s.videoBytes / 1024,
+		Packets:   s.packets,
+		StartedAt: s.startedAt.Format(time.RFC3339),
+		LastLog:   s.lastLogLocked(),
+	}
+}
+
+func (s *bgSession) lastLog() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.lastLogLocked()
+}
+
+func (s *bgSession) lastLogLocked() string {
+	if len(s.logs) == 0 {
+		return ""
+	}
+	return s.logs[len(s.logs)-1]
+}
+
+// start opens the background display and launches pkg on it. Starting
+// while one is already running returns the running session instead of
+// stacking a second server.
+func (b *bgDisplay) start(ctx context.Context, m *wadb.Manager, jarPath string, width, height, dpi int, pkg string) (bgStatus, error) {
+	b.mu.Lock()
+	if b.sess != nil {
+		select {
+		case <-b.sess.exited:
+			b.sess = nil
+		default:
+			b.mu.Unlock()
+			return b.status(), nil
+		}
+	}
+	b.mu.Unlock()
+
+	if width <= 0 || height <= 0 {
+		width, height = 1080, 2340
+	}
+	if dpi <= 0 {
+		dpi = 440
+	}
+	jar, err := os.ReadFile(jarPath)
+	if err != nil {
+		return b.fail(fmt.Errorf("read scrcpy jar: %w", err))
+	}
+	sum := sha256.Sum256(jar)
+	tag := scrcpyVersion + "-" + hex.EncodeToString(sum[:6])
+	shared := bgJarDir + "/droidpod-scrcpy-" + tag + ".jar"
+
+	// Push the shared jar once; each run hard-links its own name because
+	// the server deletes the jar it runs from.
+	if size, err := m.StatSize(ctx, shared); err != nil || size != int64(len(jar)) {
+		tmp := shared + ".tmp"
+		if err := m.Push(ctx, tmp, jar); err != nil {
+			return b.fail(fmt.Errorf("push scrcpy jar: %w", err))
+		}
+		out, err := m.Shell(ctx, "mv "+tmp+" "+shared+" && echo ok")
+		if err != nil || strings.TrimSpace(out) != "ok" {
+			return b.fail(fmt.Errorf("install scrcpy jar: %v %s", err, strings.TrimSpace(out)))
+		}
+	}
+	var scidBytes [4]byte
+	if _, err := rand.Read(scidBytes[:]); err != nil {
+		return b.fail(err)
+	}
+	scid := binary.BigEndian.Uint32(scidBytes[:]) & 0x7fffffff
+	runJar := fmt.Sprintf("%s/droidpod-scrcpy-%s-%08x.jar", bgJarDir, tag, scid)
+	out, err := m.Shell(ctx, "ln -f "+shared+" "+runJar+" 2>/dev/null || cp "+shared+" "+runJar+" && echo ok")
+	if err != nil || strings.TrimSpace(out) != "ok" {
+		return b.fail(fmt.Errorf("link scrcpy jar: %v %s", err, strings.TrimSpace(out)))
+	}
+
+	args := []string{
+		scrcpyVersion,
+		fmt.Sprintf("scid=%08x", scid),
+		"log_level=info",
+		"audio=false",
+		"tunnel_forward=true",
+		"clipboard_autosync=false",
+		"power_on=false",
+		"max_size=1280",
+		"max_fps=30",
+		"video_bit_rate=4000000",
+		fmt.Sprintf("new_display=%dx%d/%d", width, height, dpi),
+		"vd_system_decorations=false",
+		"display_ime_policy=local",
+		"keep_active=true",
+	}
+	s := &bgSession{scid: scid, pkg: pkg, startedAt: time.Now(), exited: make(chan struct{})}
+	cmd := "CLASSPATH=" + runJar + " app_process / com.genymobile.scrcpy.Server " + strings.Join(args, " ")
+	s.shell, err = m.Open(ctx, "shell:"+cmd)
+	if err != nil {
+		_, _ = m.Shell(ctx, "rm -f "+runJar)
+		return b.fail(fmt.Errorf("start scrcpy server: %w", err))
+	}
+	go s.readLogs()
+
+	if err := s.connect(ctx, m); err != nil {
+		s.close()
+		_, _ = m.Shell(ctx, "rm -f "+runJar)
+		return b.fail(err)
+	}
+	go s.discardVideo()
+	go s.discardControl()
+
+	id, err := s.waitDisplayID(ctx)
+	if err != nil {
+		s.close()
+		return b.fail(err)
+	}
+	s.displayID = id
+	if pkg != "" {
+		if err := s.startApp(ctx, pkg); err != nil {
+			s.close()
+			return b.fail(err)
+		}
+	}
+
+	b.mu.Lock()
+	b.sess = s
+	b.lastErr = ""
+	b.mu.Unlock()
+	log.Printf("[BgDisplay] started display=%d pkg=%s", id, pkg)
+	return b.status(), nil
+}
+
+func (b *bgDisplay) fail(err error) (bgStatus, error) {
+	b.mu.Lock()
+	b.lastErr = err.Error()
+	b.mu.Unlock()
+	log.Printf("[BgDisplay] start failed: %v", err)
+	return b.status(), err
+}
+
+// stop closes the session; the server exits when its sockets close and
+// the virtual display goes with it.
+func (b *bgDisplay) stop() bgStatus {
+	b.mu.Lock()
+	s := b.sess
+	b.sess = nil
+	b.mu.Unlock()
+	if s != nil {
+		s.close()
+		log.Printf("[BgDisplay] stopped display=%d", s.displayID)
+	}
+	return b.status()
+}
+
+func (s *bgSession) close() {
+	s.closeOnce.Do(func() {
+		for _, c := range []net.Conn{s.control, s.video, s.shell} {
+			if c != nil {
+				c.Close()
+			}
+		}
+	})
+}
+
+func (s *bgSession) readLogs() {
+	defer close(s.exited)
+	sc := bufio.NewScanner(s.shell)
+	sc.Buffer(make([]byte, 64<<10), 1<<20)
+	for sc.Scan() {
+		line := strings.TrimRight(sc.Text(), "\r")
+		s.mu.Lock()
+		s.logs = append(s.logs, line)
+		if len(s.logs) > 40 {
+			s.logs = s.logs[len(s.logs)-40:]
+		}
+		s.mu.Unlock()
+	}
+}
+
+// connect opens the video then control sockets in the order the server
+// accepts them and reads the device-name and codec headers.
+func (s *bgSession) connect(ctx context.Context, m *wadb.Manager) error {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	var err error
+	s.video, err = s.dialSocket(ctx, m, true)
+	if err != nil {
+		return err
+	}
+	s.control, err = s.dialSocket(ctx, m, false)
+	if err != nil {
+		return err
+	}
+	_ = s.video.SetReadDeadline(time.Now().Add(10 * time.Second))
+	var name [64]byte
+	if _, err := io.ReadFull(s.video, name[:]); err != nil {
+		return s.startError("read device name", err)
+	}
+	var codec [4]byte
+	if _, err := io.ReadFull(s.video, codec[:]); err != nil {
+		return s.startError("read codec", err)
+	}
+	_ = s.video.SetReadDeadline(time.Time{})
+	return nil
+}
+
+func (s *bgSession) dialSocket(ctx context.Context, m *wadb.Manager, dummy bool) (net.Conn, error) {
+	name := fmt.Sprintf("localabstract:scrcpy_%08x", s.scid)
+	var lastErr error
+	for {
+		conn, err := m.Open(ctx, name)
+		if err == nil && dummy {
+			_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+			var b [1]byte
+			_, err = io.ReadFull(conn, b[:])
+			_ = conn.SetReadDeadline(time.Time{})
+			if err != nil {
+				conn.Close()
+			}
+		}
+		if err == nil {
+			return conn, nil
+		}
+		lastErr = err
+		select {
+		case <-s.exited:
+			return nil, s.startError("server exited", lastErr)
+		case <-ctx.Done():
+			return nil, s.startError("connect", fmt.Errorf("%w (last error: %v)", ctx.Err(), lastErr))
+		case <-time.After(50 * time.Millisecond):
+		}
+	}
+}
+
+func (s *bgSession) startError(what string, err error) error {
+	select {
+	case <-s.exited:
+	case <-time.After(300 * time.Millisecond):
+	}
+	if last := s.lastLog(); last != "" {
+		return fmt.Errorf("scrcpy %s: %w; server log: %s", what, err, last)
+	}
+	return fmt.Errorf("scrcpy %s: %w", what, err)
+}
+
+// discardVideo reads and counts the video stream so the server never
+// blocks on an unread socket. Packets are parsed, not just drained, so
+// a malformed stream is visible in the count stopping.
+func (s *bgSession) discardVideo() {
+	r := bufio.NewReaderSize(s.video, 256<<10)
+	var hdr [12]byte
+	for {
+		if _, err := io.ReadFull(r, hdr[:]); err != nil {
+			return
+		}
+		ptsFlags := binary.BigEndian.Uint64(hdr[:8])
+		var size int64
+		if ptsFlags&(uint64(1)<<63) == 0 {
+			size = int64(binary.BigEndian.Uint32(hdr[8:12]))
+			if size > 64<<20 {
+				return
+			}
+			if _, err := io.CopyN(io.Discard, r, size); err != nil {
+				return
+			}
+		}
+		s.mu.Lock()
+		s.packets++
+		s.videoBytes += 12 + size
+		s.mu.Unlock()
+	}
+}
+
+func (s *bgSession) discardControl() {
+	_, _ = io.Copy(io.Discard, s.control)
+}
+
+var bgNewDisplayRE = regexp.MustCompile(`New display: .*\(id=(-?\d+)\)`)
+var bgStartedRE = regexp.MustCompile(`Starting app "(.*)" \[([^\]]+)\] on display (-?\d+)`)
+
+func (s *bgSession) waitLog(ctx context.Context, match func(string) bool) (string, error) {
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	for {
+		s.mu.Lock()
+		for _, l := range s.logs {
+			if match(l) {
+				s.mu.Unlock()
+				return l, nil
+			}
+		}
+		s.mu.Unlock()
+		select {
+		case <-s.exited:
+			return "", s.startError("server exited waiting for log", errors.New("exited"))
+		case <-ctx.Done():
+			return "", s.startError("wait log", ctx.Err())
+		case <-time.After(100 * time.Millisecond):
+		}
+	}
+}
+
+func (s *bgSession) waitDisplayID(ctx context.Context) (int, error) {
+	line, err := s.waitLog(ctx, func(l string) bool { return bgNewDisplayRE.MatchString(l) })
+	if err != nil {
+		return 0, err
+	}
+	return strconv.Atoi(bgNewDisplayRE.FindStringSubmatch(line)[1])
+}
+
+// startApp sends the scrcpy start-app control message (type 16) and
+// waits for the server to report which display the app landed on.
+func (s *bgSession) startApp(ctx context.Context, pkg string) error {
+	if len(pkg) > 255 {
+		return fmt.Errorf("package name too long")
+	}
+	msg := make([]byte, 2+len(pkg))
+	msg[0] = 16 // TypeStartApp
+	msg[1] = byte(len(pkg))
+	copy(msg[2:], pkg)
+	_ = s.control.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	if _, err := s.control.Write(msg); err != nil {
+		return fmt.Errorf("start app %s: %w", pkg, err)
+	}
+	line, err := s.waitLog(ctx, func(l string) bool {
+		return bgStartedRE.MatchString(l) ||
+			strings.Contains(l, "No app found") ||
+			strings.Contains(l, "Could not start")
+	})
+	if err != nil {
+		return err
+	}
+	m := bgStartedRE.FindStringSubmatch(line)
+	if m == nil {
+		return fmt.Errorf("start app %s: %s", pkg, line)
+	}
+	if d, _ := strconv.Atoi(m[3]); d != s.displayID {
+		return fmt.Errorf("%s landed on display %d, not the background display %d", pkg, d, s.displayID)
+	}
+	return nil
+}
