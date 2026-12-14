@@ -488,3 +488,22 @@ Implemented and built, awaiting on-device verification:
   (md5 22a1e0a3d46f3b4f5b68eb90770035e6, 23,935,484 bytes).
 - Not yet verified on device: end-to-end delivery, takeover scan
   false-positive rate on real apps.
+
+### Floating size pass (2026-12-14, after on-device screenshot)
+
+User: capsule and expanded window both too big; study Mika first.
+Mika numbers (read from source, design only, no code copied): ball
+40dp circle / pill 40dp tall, max 60% screen width, 13.5sp text,
+12dp edge margin, idle opacity 40%, edge-tucked sliver 20dp wide,
+220ms snap-to-edge, 260ms morph; expanded card 322dp wide (max
+screen-24dp), max height 58% of screen, radius 22dp, padding 12dp;
+in-card virtual-screen mini preview 104dp wide, zoomed preview
+300dp / max 72% screen width, screen radius 14dp, buttons 40dp.
+Ours before: capsule wrap-content ~150dp wide; expanded preview
+240dp wide x ~520dp tall plus status/hint/buttons (~620dp total).
+Ours after: capsule short label ("后台 · <app>"), 12sp, max 150dp,
+tighter padding, snap to nearer edge (220ms); expanded preview
+184dp wide, capped at 52% screen width / 50% screen height,
+one-line hint, 36dp buttons. Preview-only window, so deliberately
+smaller than Mika's chat card; larger than its 104dp mini so
+take-over taps stay usable. Awaiting on-device check.

@@ -27,7 +27,10 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
- * Stage 5 floating capsule (Mika/Pinky style): while the background
+ * Stage 5 floating capsule (sized after Mika's capsule: 40dp pill,
+ * 12dp edge margin, card at most 58% of screen height, mini preview
+ * ~104dp; ours is a preview-only window so it stays smaller than
+ * Mika's 322dp card): while the background
  * display works, a small capsule floats over the main screen saying so;
  * tapping it expands a live preview window decoding the scrcpy H.264
  * stream (polled in packets over the sealed control link), with
@@ -93,6 +96,11 @@ final class OverlayBubble {
 
     private static String statusLine() {
         String name = currentPkg.isEmpty() ? "后台屏幕" : appLabel(currentPkg);
+        return recovering ? "恢复中 · " + name : "后台 · " + name;
+    }
+
+    private static String expandedLine() {
+        String name = currentPkg.isEmpty() ? "后台屏幕" : appLabel(currentPkg);
         return recovering ? "后台恢复中 · " + name : "后台工作中 · " + name;
     }
 
@@ -141,16 +149,21 @@ final class OverlayBubble {
             if (capsule == null) {
                 capsuleText = new TextView(app);
                 capsuleText.setTextColor(Color.WHITE);
-                capsuleText.setTextSize(13);
-                capsuleText.setPadding(dp(14), dp(8), dp(14), dp(8));
-                capsuleText.setBackground(rounded(0xE61F7A31, 20));
+                capsuleText.setTextSize(12);
+                capsuleText.setSingleLine(true);
+                capsuleText.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                capsuleText.setMaxWidth(dp(150));
+                capsuleText.setGravity(Gravity.CENTER_VERTICAL);
+                capsuleText.setPadding(dp(10), dp(6), dp(12), dp(6));
+                capsuleText.setBackground(rounded(0xD91F7A31, 18));
+                capsuleText.setAlpha(0.92f);
                 excludeFromAccessibility(capsuleText);
                 capsule = capsuleText;
                 WindowManager.LayoutParams p = params(
                         WindowManager.LayoutParams.WRAP_CONTENT,
                         WindowManager.LayoutParams.WRAP_CONTENT);
-                p.x = dp(12);
-                p.y = dp(120);
+                p.x = dp(8);
+                p.y = dp(96);
                 capsule.setTag(p);
                 capsule.setOnTouchListener(new DragTap(p, () -> {
                     hideCapsule();
@@ -180,18 +193,31 @@ final class OverlayBubble {
             if (wm == null) wm = (WindowManager) app.getSystemService(Context.WINDOW_SERVICE);
             LinearLayout box = new LinearLayout(app);
             box.setOrientation(LinearLayout.VERTICAL);
-            box.setBackground(rounded(0xF2141619, 16));
-            box.setPadding(dp(10), dp(10), dp(10), dp(10));
+            box.setBackground(rounded(0xF2141619, 18));
+            box.setPadding(dp(8), dp(8), dp(8), dp(8));
             excludeFromAccessibility(box);
 
             expandedStatus = new TextView(app);
             expandedStatus.setTextColor(Color.WHITE);
-            expandedStatus.setTextSize(13);
+            expandedStatus.setTextSize(12);
+            expandedStatus.setSingleLine(true);
+            expandedStatus.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            expandedStatus.setPadding(dp(2), 0, dp(2), dp(6));
             box.addView(expandedStatus);
 
             surface = new SurfaceView(app);
-            int w = dp(240);
-            int h = videoW > 0 && videoH > 0 ? w * videoH / videoW : dp(480);
+            // Mika's in-card mini screen is 104dp wide and its zoomed
+            // view caps at 72% of screen width; a take-over preview
+            // needs more than the mini but far less than the zoom:
+            // ~184dp, never over 52% of screen width or 50% of height.
+            android.util.DisplayMetrics dm = app.getResources().getDisplayMetrics();
+            int w = Math.min(dp(184), (int) (dm.widthPixels * 0.52f));
+            int h = videoW > 0 && videoH > 0 ? w * videoH / videoW : w * 2;
+            int maxH = (int) (dm.heightPixels * 0.50f);
+            if (h > maxH && videoH > 0) {
+                h = maxH;
+                w = h * videoW / videoH;
+            }
             box.addView(surface, new LinearLayout.LayoutParams(w, h));
             surface.setOnTouchListener((v, ev) -> {
                 sendTouch(ev, v.getWidth(), v.getHeight());
@@ -199,22 +225,28 @@ final class OverlayBubble {
             });
 
             TextView hint = new TextView(app);
-            hint.setText("点画面可接管操作（注入可能被 MIUI 丢弃，没反应就是被丢了）；"
-                    + "收起后 agent 继续工作。");
+            hint.setText("点画面接管（MIUI 可能丢弃注入）");
             hint.setTextColor(0xFF9AA4B0);
-            hint.setTextSize(11);
+            hint.setTextSize(10);
+            hint.setPadding(dp(2), dp(4), dp(2), dp(4));
             box.addView(hint);
 
             LinearLayout row = new LinearLayout(app);
             row.setOrientation(LinearLayout.HORIZONTAL);
             Button collapse = new Button(app);
             collapse.setText("收起");
+            collapse.setTextSize(12);
+            collapse.setMinHeight(dp(36));
+            collapse.setPadding(dp(8), 0, dp(8), 0);
             collapse.setOnClickListener(v -> {
                 hideExpanded();
                 showCapsule();
             });
             Button close = new Button(app);
             close.setText("关闭后台屏");
+            close.setTextSize(12);
+            close.setMinHeight(dp(36));
+            close.setPadding(dp(8), 0, dp(8), 0);
             close.setOnClickListener(v -> {
                 hideAll();
                 new Thread(() -> {
@@ -225,15 +257,18 @@ final class OverlayBubble {
                     }
                 }, "overlay-bg-stop").start();
             });
-            row.addView(collapse);
-            row.addView(close);
+            row.addView(collapse, new LinearLayout.LayoutParams(0, dp(36), 1f));
+            LinearLayout.LayoutParams closeLp =
+                    new LinearLayout.LayoutParams(0, dp(36), 1.4f);
+            closeLp.leftMargin = dp(6);
+            row.addView(close, closeLp);
             box.addView(row);
 
             WindowManager.LayoutParams p = params(
                     WindowManager.LayoutParams.WRAP_CONTENT,
                     WindowManager.LayoutParams.WRAP_CONTENT);
-            p.x = dp(12);
-            p.y = dp(80);
+            p.x = dp(8);
+            p.y = dp(64);
             expanded = box;
             expandedShown = true;
             setStatus();
@@ -246,7 +281,7 @@ final class OverlayBubble {
     }
 
     private static void setStatus() {
-        if (expandedStatus != null) expandedStatus.setText(statusLine());
+        if (expandedStatus != null) expandedStatus.setText(expandedLine());
     }
 
     private static void hideExpanded() {
@@ -432,7 +467,27 @@ final class OverlayBubble {
         }
     }
 
-    /** Drag to move, tap (small movement) to expand. */
+    /** Slide the capsule to the nearer edge, Mika-style (220ms). */
+    private static void snapToEdge(View v) {
+        if (!(v.getTag() instanceof WindowManager.LayoutParams)) return;
+        WindowManager.LayoutParams p = (WindowManager.LayoutParams) v.getTag();
+        int screenW = app.getResources().getDisplayMetrics().widthPixels;
+        int target = p.x + v.getWidth() / 2 < screenW / 2
+                ? dp(8) : screenW - v.getWidth() - dp(8);
+        android.animation.ValueAnimator anim =
+                android.animation.ValueAnimator.ofInt(p.x, target);
+        anim.setDuration(220);
+        anim.addUpdateListener(a -> {
+            p.x = (Integer) a.getAnimatedValue();
+            try {
+                wm.updateViewLayout(v, p);
+            } catch (RuntimeException ignored) {
+            }
+        });
+        anim.start();
+    }
+
+    /** Drag to move (snaps to the nearer edge), tap to expand. */
     private static final class DragTap implements View.OnTouchListener {
         private final WindowManager.LayoutParams params;
         private final Runnable tap;
@@ -465,6 +520,8 @@ final class OverlayBubble {
                     if (Math.abs(ev.getRawX() - downX) < dp(10)
                             && Math.abs(ev.getRawY() - downY) < dp(10)) {
                         tap.run();
+                    } else {
+                        snapToEdge(v);
                     }
                     return true;
                 default:
