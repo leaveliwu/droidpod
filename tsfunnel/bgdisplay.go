@@ -44,6 +44,16 @@ type bgDisplay struct {
 	mu      sync.Mutex
 	sess    *bgSession
 	lastErr string
+	// The last start parameters the app handed over (jar path and main
+	// display metrics), so an MCP tool can reopen the display on its own
+	// after it was closed. Empty until the settings card starts it once.
+	jarPath string
+	width   int
+	height  int
+	dpi     int
+	// launchedAt is when an app last landed on the display; reads within
+	// the launch grace window carry _launch_grace to the app.
+	launchedAt time.Time
 }
 
 type bgSession struct {
@@ -120,12 +130,25 @@ func (s *bgSession) lastLogLocked() string {
 // stacking a second server.
 func (b *bgDisplay) start(ctx context.Context, m *wadb.Manager, jarPath string, width, height, dpi int, pkg string) (bgStatus, error) {
 	b.mu.Lock()
+	if jarPath != "" {
+		b.jarPath, b.width, b.height, b.dpi = jarPath, width, height, dpi
+	}
 	if b.sess != nil {
 		select {
 		case <-b.sess.exited:
 			b.sess = nil
 		default:
+			sess := b.sess
 			b.mu.Unlock()
+			if pkg != "" && pkg != sess.pkg {
+				if err := sess.startApp(ctx, pkg); err != nil {
+					return b.fail(err)
+				}
+				b.mu.Lock()
+				sess.pkg = pkg
+				b.launchedAt = time.Now()
+				b.mu.Unlock()
+			}
 			return b.status(), nil
 		}
 	}
@@ -217,6 +240,9 @@ func (b *bgDisplay) start(ctx context.Context, m *wadb.Manager, jarPath string, 
 	b.mu.Lock()
 	b.sess = s
 	b.lastErr = ""
+	if pkg != "" {
+		b.launchedAt = time.Now()
+	}
 	b.mu.Unlock()
 	log.Printf("[BgDisplay] started display=%d pkg=%s", id, pkg)
 	return b.status(), nil
@@ -228,6 +254,41 @@ func (b *bgDisplay) fail(err error) (bgStatus, error) {
 	b.mu.Unlock()
 	log.Printf("[BgDisplay] start failed: %v", err)
 	return b.status(), err
+}
+
+// ensure returns the running session's status, opening the display first
+// when it is closed and the app has handed over start parameters at least
+// once (the settings card's test button does). pkg, when given, is
+// started on the display either way.
+func (b *bgDisplay) ensure(ctx context.Context, m *wadb.Manager, pkg string) (bgStatus, error) {
+	if m == nil {
+		return b.status(), errors.New("background display unavailable: turn on Background screen in DroidPod settings and pair wireless debugging first")
+	}
+	st := b.status()
+	if st.Running {
+		if pkg == "" || pkg == st.Package {
+			return st, nil
+		}
+		return b.start(ctx, m, "", 0, 0, 0, pkg)
+	}
+	b.mu.Lock()
+	jarPath, width, height, dpi := b.jarPath, b.width, b.height, b.dpi
+	b.mu.Unlock()
+	if jarPath == "" {
+		return st, errors.New("background display is not open yet: open DroidPod settings, turn on Background screen and tap the test button once, then retry")
+	}
+	if !m.State().On {
+		return st, errors.New("background display is off: turn on Background screen in DroidPod settings and make sure wireless debugging is on")
+	}
+	return b.start(ctx, m, jarPath, width, height, dpi, pkg)
+}
+
+// inLaunchGrace reports whether an app landed on the display within the
+// last 10 seconds, while accessibility may not track it yet.
+func (b *bgDisplay) inLaunchGrace() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return !b.launchedAt.IsZero() && time.Since(b.launchedAt) < 10*time.Second
 }
 
 // stop closes the session; the server exits when its sockets close and
@@ -370,12 +431,28 @@ func (s *bgSession) discardControl() {
 var bgNewDisplayRE = regexp.MustCompile(`New display: .*\(id=(-?\d+)\)`)
 var bgStartedRE = regexp.MustCompile(`Starting app "(.*)" \[([^\]]+)\] on display (-?\d+)`)
 
+func (s *bgSession) logCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.logs)
+}
+
 func (s *bgSession) waitLog(ctx context.Context, match func(string) bool) (string, error) {
+	return s.waitLogFrom(ctx, 0, match)
+}
+
+// waitLogFrom only considers log lines from index from on, so a repeated
+// start-app does not match the previous launch's line.
+func (s *bgSession) waitLogFrom(ctx context.Context, from int, match func(string) bool) (string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	for {
 		s.mu.Lock()
-		for _, l := range s.logs {
+		logs := s.logs
+		if from > len(logs) {
+			from = len(logs)
+		}
+		for _, l := range logs[from:] {
 			if match(l) {
 				s.mu.Unlock()
 				return l, nil
@@ -406,6 +483,7 @@ func (s *bgSession) startApp(ctx context.Context, pkg string) error {
 	if len(pkg) > 255 {
 		return fmt.Errorf("package name too long")
 	}
+	from := s.logCount()
 	msg := make([]byte, 2+len(pkg))
 	msg[0] = 16 // TypeStartApp
 	msg[1] = byte(len(pkg))
@@ -414,7 +492,7 @@ func (s *bgSession) startApp(ctx context.Context, pkg string) error {
 	if _, err := s.control.Write(msg); err != nil {
 		return fmt.Errorf("start app %s: %w", pkg, err)
 	}
-	line, err := s.waitLog(ctx, func(l string) bool {
+	line, err := s.waitLogFrom(ctx, from, func(l string) bool {
 		return bgStartedRE.MatchString(l) ||
 			strings.Contains(l, "No app found") ||
 			strings.Contains(l, "Could not start")

@@ -4,7 +4,7 @@
   "result": {
     "tools": [
       {
-        "description": "Phone state: screen_on, is_locked, ime_visible, screen_size, foreground_package, top windows, service health (accessibility_enabled, notification_listener_enabled, battery_optimization_ignored, post_notifications_granted, plus issues[] with code and user_action only when a permission or setup check needs user attention), sensitive_app_active (the foreground app is protected by Sensitive App Guard and cannot be read or touched), screen_lease (present while a client holds the screen lease, with owner, mine, in_flight and expires_in_ms), and last_actions (the 5 most recent inputs with their outcome). Read last_actions after an `unknown` outcome before retrying.",
+        "description": "Phone state: screen_on, is_locked, ime_visible, screen_size, foreground_package, top windows, service health (accessibility_enabled, notification_listener_enabled, battery_optimization_ignored, post_notifications_granted, plus issues[] with code and user_action only when a permission or setup check needs user attention), sensitive_app_active (the foreground app is protected by Sensitive App Guard and cannot be read or touched), screen_lease (present while a client holds the screen lease, with owner, mine, in_flight and expires_in_ms), background_display (running, display_id, package last started there, enabled/paired/shell_status for the hidden virtual display), and last_actions (the 5 most recent inputs with their outcome). Read last_actions after an `unknown` outcome before retrying.",
         "inputSchema": {
           "properties": {},
           "type": "object"
@@ -15,6 +15,14 @@
         "description": "The current screen as a compact tree, one line per node: [node_id] Class \"text\" desc=\"…\" hint=\"…\" #res_id flags [left,top,right,bottom]. Labels inside a clickable row are folded into that row's line. Password values are never shown. node_ids are valid only until the next tree is returned, and every input tool returns one, so this is rarely needed right after an input.",
         "inputSchema": {
           "properties": {
+            "display": {
+              "description": "Which display to act on. Default \"main\", the phone's own screen. \"background\" is the hidden virtual display (Background screen in DroidPod settings): the app runs there while the main screen stays the user's. It opens automatically once it has been set up and tested once in settings; phone_status reports it under background_display.",
+              "enum": [
+                "main",
+                "background"
+              ],
+              "type": "string"
+            },
             "format": {
               "description": "compact (default) or json (one object per node).",
               "enum": [
@@ -40,6 +48,14 @@
         "description": "Visual fallback: a JPEG of the screen, for when the tree is empty or not enough (canvas, WebView, images). To click a point seen in the image, pass its image pixel to phone_click with coord_space:\"screenshot\".",
         "inputSchema": {
           "properties": {
+            "display": {
+              "description": "Which display to act on. Default \"main\", the phone's own screen. \"background\" is the hidden virtual display (Background screen in DroidPod settings): the app runs there while the main screen stays the user's. It opens automatically once it has been set up and tested once in settings; phone_status reports it under background_display.",
+              "enum": [
+                "main",
+                "background"
+              ],
+              "type": "string"
+            },
             "max_width": {
               "description": "Max width in pixels (default 540, max 1080).",
               "type": "integer"
@@ -62,6 +78,14 @@
               "enum": [
                 "screen",
                 "screenshot"
+              ],
+              "type": "string"
+            },
+            "display": {
+              "description": "Which display to act on. Default \"main\", the phone's own screen. \"background\" is the hidden virtual display (Background screen in DroidPod settings): the app runs there while the main screen stays the user's. It opens automatically once it has been set up and tested once in settings; phone_status reports it under background_display.",
+              "enum": [
+                "main",
+                "background"
               ],
               "type": "string"
             },
@@ -103,6 +127,14 @@
               "description": "Add to the existing text instead of replacing it.",
               "type": "boolean"
             },
+            "display": {
+              "description": "Which display to act on. Default \"main\", the phone's own screen. \"background\" is the hidden virtual display (Background screen in DroidPod settings): the app runs there while the main screen stays the user's. It opens automatically once it has been set up and tested once in settings; phone_status reports it under background_display.",
+              "enum": [
+                "main",
+                "background"
+              ],
+              "type": "string"
+            },
             "node_id": {
               "description": "Input field from the latest tree. Default: the focused field.",
               "type": "integer"
@@ -135,6 +167,14 @@
                 "up",
                 "left",
                 "right"
+              ],
+              "type": "string"
+            },
+            "display": {
+              "description": "Which display to act on. Default \"main\", the phone's own screen. \"background\" is the hidden virtual display (Background screen in DroidPod settings): the app runs there while the main screen stays the user's. It opens automatically once it has been set up and tested once in settings; phone_status reports it under background_display.",
+              "enum": [
+                "main",
+                "background"
               ],
               "type": "string"
             },
@@ -184,6 +224,14 @@
         "description": "Wait up to timeout_ms until every given condition holds, then return the screen: text is visible, text_gone is no longer visible, package is the foreground app. Set exact:true to require exact (case-insensitive) text matching instead of substring matching. matched:false with budget_exhausted:true means it timed out. Use this instead of polling phone_get_tree. Text inside input fields does not count.",
         "inputSchema": {
           "properties": {
+            "display": {
+              "description": "Which display to act on. Default \"main\", the phone's own screen. \"background\" is the hidden virtual display (Background screen in DroidPod settings): the app runs there while the main screen stays the user's. It opens automatically once it has been set up and tested once in settings; phone_status reports it under background_display.",
+              "enum": [
+                "main",
+                "background"
+              ],
+              "type": "string"
+            },
             "exact": {
               "description": "Require an exact match (case-insensitive) for text / text_gone instead of a substring match. Default false.",
               "type": "boolean"
@@ -252,10 +300,18 @@
         "name": "phone_list_apps"
       },
       {
-        "description": "Launch an app by package or display name (e.g. \"com.android.chrome\" or \"Chrome\") and wait for it: launched tells whether it reached the foreground. Wakes the screen first; a locked phone gives not_sent / device_locked, several matching apps give ambiguous_app with candidates, and an app covered by Sensitive App Guard gives blocked_app.",
+        "description": "Launch an app by package or display name (e.g. \"com.android.chrome\" or \"Chrome\") and wait for it: launched tells whether it reached the foreground. Wakes the screen first; a locked phone gives not_sent / device_locked, several matching apps give ambiguous_app with candidates, and an app covered by Sensitive App Guard gives blocked_app. With display:\"background\" the app starts on the hidden virtual display instead (opening it first if needed) and the main screen is untouched; result carries display_id.",
         "inputSchema": {
           "properties": {
             "app": {
+              "type": "string"
+            },
+            "display": {
+              "description": "Which display to act on. Default \"main\", the phone's own screen. \"background\" is the hidden virtual display (Background screen in DroidPod settings): the app runs there while the main screen stays the user's. It opens automatically once it has been set up and tested once in settings; phone_status reports it under background_display.",
+              "enum": [
+                "main",
+                "background"
+              ],
               "type": "string"
             },
             "return_tree": {

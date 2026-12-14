@@ -339,3 +339,47 @@ Implemented and built, awaiting on-device verification:
 ## 阶段 2 真机结果（2026-12-14 21:14，用户截图）
 
 后台屏幕已开：display 4，计算器已启动到该屏，主屏不受影响；scrcpy server 运行中（视频流已收 0 KB，静态画面或未出帧，待观察）；无障碍读到 display 4：1 个窗口、约 102 个节点，计算器在该屏上。阶段 2 完成。下一步阶段 3：无障碍按 display id 改造 + MCP 工具面，让 Muse 能在后台屏上读/点/打字。
+
+## Stage 3 status (2026-12-14)
+
+Implemented and built, awaiting on-device verification:
+
+- Java accessibility is display-aware: windows/root/foreground/sensitive
+  checks, tree capture, node resolution (generations carry their display
+  id, so node_ids cannot cross displays), selector search, gestures
+  (`GestureDescription.setDisplayId`, API 30+), screenshot
+  (`takeScreenshot(displayId)`), type (ACTION_SET_TEXT; the accessibility
+  IME state is main-display only, so background submit relies on
+  ACTION_IME_ENTER), scroll and wait all take a display id. Main-display
+  behaviour is unchanged (display 0 everywhere by default); the cursor
+  overlay stays on the main display and background actions skip it.
+  Background input does not require the main screen on/unlocked.
+  Sensitive App Guard runs per display on every read/input/pixel path.
+- MCP surface: phone_get_tree, phone_screenshot, phone_click, phone_type,
+  phone_scroll, phone_wait and phone_open_app accept
+  `display:"main"|"background"` (a numeric running display id also
+  works). Background calls auto-open the display when the settings card
+  has started it once (start parameters are remembered in tsfunnel);
+  otherwise they fail with background_display_unavailable and tell the
+  user what to do. phone_open_app background resolves the package on the
+  phone (guard included), starts it via scrcpy start-app, waits for it
+  to be the background foreground app and returns its tree.
+  phone_status gains background_display {running, display_id, package,
+  enabled, paired, shell_status}. Global actions and open_url refuse the
+  background display explicitly.
+- Launch grace: the first read after an app lands on the background
+  display waits up to 10 s for accessibility to track it
+  (_launch_grace from tsfunnel; capture and selector search).
+- Settings card test button is now a full self-check （自检后台屏幕）:
+  opens the background display with the calculator, reads its tree,
+  taps clear, 1, 2, 3, ×, 4, 5, 6, = by res_id performAction, reads the
+  result back and shows pass/fail (expected 56088) on the card.
+- Verified here: go vet, go test ./... (incl. new bgtools tests and
+  updated contract recordings), full APK build via ./build-local.sh.
+  android-app/test.sh fails in this environment at the LocalLink JVM
+  test (read timed out) on unmodified HEAD too, so it is pre-existing
+  here, not a stage 3 regression.
+- Not yet verified on device: background tree/click/type/scroll/
+  screenshot through MCP, calculator self-check result, IME on the
+  background display, guard blanking a protected app there, auto-open
+  after close, main-screen-off background work.

@@ -8,7 +8,8 @@ const mcpInstructions = "DroidPod drives a real Android phone. " +
 	"A `node_id` is valid only for the latest tree; an old one fails with `stale_node` plus a fresh tree. " +
 	"Use `phone_wait` instead of polling, and `phone_scroll` with `until_text` to find off-screen items. " +
 	"`phone_type` replaces the field text and reports `value_before`. " +
-	"`phone_reply_notification` answers without opening the app; an identical reply within 60s is refused unless `allow_duplicate`, and `operation_id` makes retries idempotent."
+	"`phone_reply_notification` answers without opening the app; `operation_id` makes retries idempotent. " +
+	"Screen tools accept `display:\"background\"` to work on the hidden virtual display instead of the main screen; node_ids belong to the latest tree of that display."
 
 type toolSpec struct {
 	action   string
@@ -71,13 +72,14 @@ var returnTreeProp = prop("boolean", "Default true: wait for the screen to settl
 var mcpTools = []map[string]any{
 	{
 		"name":        "phone_status",
-		"description": "Phone state: screen_on, is_locked, ime_visible, screen_size, foreground_package, top windows, service health (accessibility_enabled, notification_listener_enabled, battery_optimization_ignored, post_notifications_granted, plus issues[] with code and user_action only when a permission or setup check needs user attention), sensitive_app_active (the foreground app is protected by Sensitive App Guard and cannot be read or touched), screen_lease (present while a client holds the screen lease, with owner, mine, in_flight and expires_in_ms), and last_actions (the 5 most recent inputs with their outcome). Read last_actions after an `unknown` outcome before retrying.",
+		"description": "Phone state: screen_on, is_locked, ime_visible, screen_size, foreground_package, top windows, service health (accessibility_enabled, notification_listener_enabled, battery_optimization_ignored, post_notifications_granted, plus issues[] with code and user_action only when a permission or setup check needs user attention), sensitive_app_active (the foreground app is protected by Sensitive App Guard and cannot be read or touched), screen_lease (present while a client holds the screen lease, with owner, mine, in_flight and expires_in_ms), background_display (running, display_id, package last started there, enabled/paired/shell_status for the hidden virtual display), and last_actions (the 5 most recent inputs with their outcome). Read last_actions after an `unknown` outcome before retrying.",
 		"inputSchema": schema(nil, map[string]any{}),
 	},
 	{
 		"name":        "phone_get_tree",
 		"description": "The current screen as a compact tree, one line per node: [node_id] Class \"text\" desc=\"…\" hint=\"…\" #res_id flags [left,top,right,bottom]. Labels inside a clickable row are folded into that row's line. Password values are never shown. node_ids are valid only until the next tree is returned, and every input tool returns one, so this is rarely needed right after an input.",
 		"inputSchema": schema(nil, map[string]any{
+			"display":          displayProp,
 			"format":           enumProp("compact (default) or json (one object per node).", "compact", "json"),
 			"only_interactive": prop("boolean", "Default true: interactive or labeled nodes only. false also lists bare containers."),
 			"max_nodes":        prop("integer", "Default 120 (10-300). Over the cap, text-only nodes are dropped first and truncated=true."),
@@ -87,6 +89,7 @@ var mcpTools = []map[string]any{
 		"name":        "phone_screenshot",
 		"description": "Visual fallback: a JPEG of the screen, for when the tree is empty or not enough (canvas, WebView, images). To click a point seen in the image, pass its image pixel to phone_click with coord_space:\"screenshot\".",
 		"inputSchema": schema(nil, map[string]any{
+			"display":   displayProp,
 			"max_width": prop("integer", "Max width in pixels (default 540, max 1080)."),
 			"quality":   prop("integer", "JPEG quality 30-95 (default 75)."),
 		}),
@@ -95,6 +98,7 @@ var mcpTools = []map[string]any{
 		"name":        "phone_click",
 		"description": "Click one target, delivered exactly once. Select by node_id (preferred), text (text or description; an exact match wins), res_id, or x/y. When several distinct targets match nothing is clicked: the result is not_sent / ambiguous_selector with candidates[].node_id to choose from. Returns the settled screen with window_changed and app_changed, which describe what the click led to and are not errors.",
 		"inputSchema": schema(nil, map[string]any{
+			"display":     displayProp,
 			"node_id":     prop("integer", "node_id from the latest tree."),
 			"text":        prop("string", "Visible text or content description. Can be combined with res_id."),
 			"res_id":      prop("string", "Resource id, short (\"send\") or full (\"pkg:id/send\")."),
@@ -109,6 +113,7 @@ var mcpTools = []map[string]any{
 		"name":        "phone_type",
 		"description": "Set the text of the focused input field, or of node_id (any Unicode text). Existing text is replaced and reported as value_before; append:true adds to it instead. Reports value and value_matches; password fields are typed into but never read back. submit:true then triggers the field's IME action (search/go/send/done), and text may be omitted to submit only. A multiline chat box has no IME action: you get submit_sent:false with submit_reason:\"no_ime_action\", so click the app's send button. With no field focused the result is not_sent / no_focused_field with candidates.",
 		"inputSchema": schema(nil, map[string]any{
+			"display":     displayProp,
 			"text":        prop("string", "Text to enter. Optional when submit is true."),
 			"node_id":     prop("integer", "Input field from the latest tree. Default: the focused field."),
 			"append":      prop("boolean", "Add to the existing text instead of replacing it."),
@@ -120,6 +125,7 @@ var mcpTools = []map[string]any{
 		"name":        "phone_scroll",
 		"description": "Scroll by direction (\"down\" reveals content further down), optionally inside the scrollable node_id. With until_text it keeps scrolling until that text is visible (found:true, match.node_id), the list ends (reached_end) or max_scrolls / the 12s budget runs out (budget_exhausted); text inside input fields does not count. Or swipe between screen coordinates with x1,y1,x2,y2.",
 		"inputSchema": schema(nil, map[string]any{
+			"display":     displayProp,
 			"direction":   enumProp("Default down.", "down", "up", "left", "right"),
 			"node_id":     prop("integer", "Scrollable node from the latest tree. Default: the largest one."),
 			"until_text":  prop("string", "Stop as soon as this text (or description) is visible."),
@@ -137,6 +143,7 @@ var mcpTools = []map[string]any{
 		"name":        "phone_wait",
 		"description": "Wait up to timeout_ms until every given condition holds, then return the screen: text is visible, text_gone is no longer visible, package is the foreground app. Set exact:true to require exact (case-insensitive) text matching instead of substring matching. matched:false with budget_exhausted:true means it timed out. Use this instead of polling phone_get_tree. Text inside input fields does not count.",
 		"inputSchema": schema(nil, map[string]any{
+			"display":     displayProp,
 			"text":        prop("string", "Text or description that must be visible."),
 			"text_gone":   prop("string", "Text or description that must have disappeared."),
 			"exact":       prop("boolean", "Require an exact match (case-insensitive) for text / text_gone instead of a substring match. Default false."),
@@ -162,8 +169,9 @@ var mcpTools = []map[string]any{
 	},
 	{
 		"name":        "phone_open_app",
-		"description": "Launch an app by package or display name (e.g. \"com.android.chrome\" or \"Chrome\") and wait for it: launched tells whether it reached the foreground. Wakes the screen first; a locked phone gives not_sent / device_locked, several matching apps give ambiguous_app with candidates, and an app covered by Sensitive App Guard gives blocked_app.",
+		"description": "Launch an app by package or display name (e.g. \"com.android.chrome\" or \"Chrome\") and wait for it: launched tells whether it reached the foreground. Wakes the screen first; a locked phone gives not_sent / device_locked, several matching apps give ambiguous_app with candidates, and an app covered by Sensitive App Guard gives blocked_app. With display:\"background\" the app starts on the hidden virtual display instead (opening it first if needed) and the main screen is untouched; result carries display_id.",
 		"inputSchema": schema([]string{"app"}, map[string]any{
+			"display":     displayProp,
 			"app":         prop("string", ""),
 			"return_tree": returnTreeProp,
 		}),

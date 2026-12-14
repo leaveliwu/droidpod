@@ -135,6 +135,13 @@ func (a *App) handleRPC(ctx context.Context, msg map[string]any) map[string]any 
 		if !hasCaller {
 			caller = rpcCaller{}
 		}
+		if args == nil {
+			args = map[string]any{}
+		}
+		bg, perr := a.prepareDisplay(name, args)
+		if perr != nil {
+			return errorResult(id, spec.mutating, perr)
+		}
 		if a.lease != nil && hasCaller && spec.screen != screenNone {
 			release, ttl, conflict := a.lease.acquire(caller, name, spec.screen)
 			if conflict != nil {
@@ -144,13 +151,27 @@ func (a *App) handleRPC(ctx context.Context, msg map[string]any) map[string]any 
 			leaseTTLMs = ttl.Milliseconds()
 			defer release()
 		}
-		res, err := a.callPhoneRPCWithMeta(ctx, spec.action, args, caller, leaseTTLMs)
+		var res json.RawMessage
+		var err error
+		if bg && name == "phone_open_app" {
+			res, err = a.openAppBackground(ctx, args, caller, leaseTTLMs)
+		} else {
+			if bg {
+				if _, perr := a.ensureBackground(ctx, args, ""); perr != nil {
+					return errorResult(id, spec.mutating, perr)
+				}
+			}
+			res, err = a.callPhoneRPCWithMeta(ctx, spec.action, args, caller, leaseTTLMs)
+		}
 		if err != nil {
 			return errorResult(id, spec.mutating, err)
 		}
-		if name == "phone_status" && a.lease != nil {
-			if snap := a.lease.snapshot(caller.ClientID); snap != nil {
-				res = injectScreenLease(res, snap)
+		if name == "phone_status" {
+			res = a.injectBackgroundDisplay(res)
+			if a.lease != nil {
+				if snap := a.lease.snapshot(caller.ClientID); snap != nil {
+					res = injectScreenLease(res, snap)
+				}
 			}
 		}
 		if name == "phone_screenshot" {
@@ -161,6 +182,7 @@ func (a *App) handleRPC(ctx context.Context, msg map[string]any) map[string]any 
 				ScreenHeight int    `json:"screen_height"`
 				ImageWidth   int    `json:"image_width"`
 				ImageHeight  int    `json:"image_height"`
+				DisplayID    int    `json:"display_id"`
 			}
 			if err := json.Unmarshal(res, &shot); err == nil && shot.Base64 != "" {
 				if shot.MimeType == "" {
@@ -171,6 +193,7 @@ func (a *App) handleRPC(ctx context.Context, msg map[string]any) map[string]any 
 					"screen_height": shot.ScreenHeight,
 					"image_width":   shot.ImageWidth,
 					"image_height":  shot.ImageHeight,
+					"display_id":    shot.DisplayID,
 					"note":          "phone_click x/y are screen pixels; pass coord_space:\"screenshot\" to use image pixels.",
 				})
 				return map[string]any{

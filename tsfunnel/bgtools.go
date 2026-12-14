@@ -1,0 +1,188 @@
+package main
+
+// Stage 3 of the Pinky port (see PINKY-PLAN.md): the MCP tools' display
+// argument. "main" (or absent) is the existing behaviour; "background"
+// targets the scrcpy background display, opening it first when the app
+// has handed over start parameters once. The resolved display id travels
+// to the Android app as _display_id; the client-facing display argument
+// never reaches the phone RPC.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+)
+
+// displayTools are the tools that accept the display argument.
+var displayTools = map[string]bool{
+	"phone_get_tree":   true,
+	"phone_screenshot": true,
+	"phone_click":      true,
+	"phone_type":       true,
+	"phone_scroll":     true,
+	"phone_wait":       true,
+	"phone_open_app":   true,
+}
+
+var displayProp = map[string]any{
+	"type":        "string",
+	"enum":        []string{"main", "background"},
+	"description": "Which display to act on. Default \"main\", the phone's own screen. \"background\" is the hidden virtual display (Background screen in DroidPod settings): the app runs there while the main screen stays the user's. It opens automatically once it has been set up and tested once in settings; phone_status reports it under background_display.",
+}
+
+// prepareDisplay validates and strips the display argument. It reports
+// whether the call targets the background display. A numeric display id
+// is also accepted and must name the running background display.
+func (a *App) prepareDisplay(name string, args map[string]any) (bool, *phoneError) {
+	raw, present := args["display"]
+	delete(args, "display")
+	delete(args, "_display_id")
+	delete(args, "_launch_grace")
+	if !present || raw == nil {
+		return false, nil
+	}
+	bg := false
+	switch v := raw.(type) {
+	case string:
+		switch v {
+		case "", "main":
+		case "background":
+			bg = true
+		default:
+			return false, &phoneError{outcomeNotSent, "invalid_args",
+				fmt.Sprintf("display must be \"main\" or \"background\", not %q", v)}
+		}
+	case float64:
+		if v == 0 {
+			return false, nil
+		}
+		st := a.bg.status()
+		if !st.Running || int(v) != st.DisplayID {
+			return false, &phoneError{outcomeNotSent, "background_display_unavailable",
+				fmt.Sprintf("display %d is not the running background display; use display:\"background\"", int(v))}
+		}
+		bg = true
+	default:
+		return false, &phoneError{outcomeNotSent, "invalid_args",
+			"display must be \"main\" or \"background\""}
+	}
+	if bg && !displayTools[name] {
+		return false, &phoneError{outcomeNotSent, "unsupported_display_action",
+			name + " does not support the background display"}
+	}
+	return bg, nil
+}
+
+// ensureBackground opens the background display when needed and stamps
+// the resolved display id (and launch grace) into args for the phone RPC.
+func (a *App) ensureBackground(ctx context.Context, args map[string]any, pkg string) (bgStatus, *phoneError) {
+	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	defer cancel()
+	st, err := a.bg.ensure(ctx, a.wadb, pkg)
+	if err != nil {
+		return st, &phoneError{outcomeNotSent, "background_display_unavailable", err.Error()}
+	}
+	args["_display_id"] = st.DisplayID
+	if a.bg.inLaunchGrace() {
+		args["_launch_grace"] = true
+	}
+	return st, nil
+}
+
+// openAppBackground implements phone_open_app with display:"background":
+// resolve the package on the phone (guard checks included), start it on
+// the background display through scrcpy, then report the settled tree.
+func (a *App) openAppBackground(ctx context.Context, args map[string]any, caller rpcCaller, leaseTTLMs int64) (json.RawMessage, error) {
+	res, err := a.callPhoneRPCWithMeta(ctx, "resolve_app", map[string]any{"app": args["app"]}, caller, 0)
+	if err != nil {
+		return nil, err
+	}
+	var resolved struct {
+		Package string `json:"package"`
+	}
+	if err := json.Unmarshal(res, &resolved); err != nil || resolved.Package == "" {
+		return nil, &phoneError{outcomeNotSent, "app_not_found", "could not resolve the app"}
+	}
+	st, perr := a.ensureBackground(ctx, args, resolved.Package)
+	if perr != nil {
+		return nil, perr
+	}
+	out := map[string]any{
+		"outcome":    outcomeSent,
+		"package":    resolved.Package,
+		"display":    "background",
+		"display_id": st.DisplayID,
+		"launched":   true,
+	}
+	if rt, ok := args["return_tree"].(bool); !ok || rt {
+		treeArgs := map[string]any{"_display_id": st.DisplayID, "_launch_grace": true}
+		if f, ok := args["format"]; ok {
+			treeArgs["format"] = f
+		}
+		// Wait for the app to be the background display's foreground app,
+		// then take the tree; wait also carries the launch grace.
+		waitRes, werr := a.callPhoneRPCWithMeta(ctx, "wait", map[string]any{
+			"package": resolved.Package, "timeout_ms": 10000,
+			"_display_id": st.DisplayID, "_launch_grace": true,
+		}, caller, leaseTTLMs)
+		if werr == nil {
+			var w struct {
+				Matched bool            `json:"matched"`
+				Screen  json.RawMessage `json:"screen"`
+			}
+			if json.Unmarshal(waitRes, &w) == nil {
+				out["launched"] = w.Matched
+				if len(w.Screen) > 0 {
+					out["screen"] = w.Screen
+				}
+			}
+		}
+		if _, has := out["screen"]; !has {
+			if treeRes, terr := a.callPhoneRPCWithMeta(ctx, "get_tree", treeArgs, caller, leaseTTLMs); terr == nil {
+				var t struct {
+					Screen json.RawMessage `json:"screen"`
+				}
+				if json.Unmarshal(treeRes, &t) == nil && len(t.Screen) > 0 {
+					out["screen"] = t.Screen
+				}
+			}
+		}
+	}
+	return json.Marshal(out)
+}
+
+// injectBackgroundDisplay adds background_display to a phone_status
+// result: running, display_id and the app last started there.
+func (a *App) injectBackgroundDisplay(raw json.RawMessage) json.RawMessage {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var m map[string]any
+	if err := dec.Decode(&m); err != nil || m == nil {
+		return raw
+	}
+	st := a.bg.status()
+	bg := map[string]any{"running": st.Running}
+	if st.DisplayID != 0 {
+		bg["display_id"] = st.DisplayID
+	}
+	if st.Package != "" {
+		bg["package"] = st.Package
+	}
+	if st.Error != "" {
+		bg["error"] = st.Error
+	}
+	if a.wadb != nil {
+		ws := a.wadb.State()
+		bg["enabled"] = ws.On
+		bg["paired"] = ws.Paired
+		bg["shell_status"] = string(ws.Status)
+	}
+	m["background_display"] = bg
+	out, err := json.Marshal(m)
+	if err != nil {
+		return raw
+	}
+	return out
+}

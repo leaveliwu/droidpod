@@ -267,6 +267,21 @@ public class PhoneAccessibilityService extends AccessibilityService {
         return a == null ? b == null : a.equals(b);
     }
 
+    /**
+     * Stage 3: every screen path takes a display id. 0 is the main display
+     * (all pre-existing behaviour); a non-zero id is the scrcpy background
+     * display, resolved by tsfunnel from the MCP tools' display argument and
+     * passed down as _display_id. _launch_grace marks the first read after
+     * an app lands on the background display (see capture).
+     */
+    static int displayId(JSONObject p) {
+        return p == null ? 0 : Math.max(0, p.optInt("_display_id", 0));
+    }
+
+    private static boolean isBg(int displayId) {
+        return displayId != Display.DEFAULT_DISPLAY;
+    }
+
     private void refreshCache() {
         // Without this the client-side node cache can still answer with the
         // pre-action state right after an input.
@@ -294,11 +309,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
      * sliding onto the screen: mid-transition it reports bounds partly off
      * screen, and every node under it inherits the offset.
      */
-    private String windowsSignature() {
-        int[] size = screenSize();
+    private String windowsSignature(int displayId) {
+        int[] size = screenSize(displayId);
         StringBuilder sb = new StringBuilder();
         Rect b = new Rect();
-        for (AccessibilityWindowInfo w : windowsSafe()) {
+        for (AccessibilityWindowInfo w : windowsSafe(displayId)) {
             w.getBoundsInScreen(b);
             if ((w.isActive() || w.isFocused())
                     && (b.left < 0 || b.top < 0 || b.right > size[0] || b.bottom > size[1])) {
@@ -316,11 +331,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
      * tree detects those slides even when no accessibility events fire during
      * the property animation.
      */
-    private String layoutSignature() {
-        String winSig = windowsSignature();
+    private String layoutSignature(int displayId) {
+        String winSig = windowsSignature(displayId);
         if (winSig == null) return null;
         StringBuilder sb = new StringBuilder(winSig);
-        AccessibilityNodeInfo root = getActiveRoot();
+        AccessibilityNodeInfo root = getActiveRoot(displayId);
         if (root != null) {
             Rect b = new Rect();
             int hash = 17;
@@ -349,12 +364,12 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     /** Waits until two consecutive looks at windows and active layout agree, i.e. transitions have finished. */
-    private void waitLayoutStable(long maxMs) {
+    private void waitLayoutStable(long maxMs, int displayId) {
         long end = now() + maxMs;
         String prev = null;
         while (true) {
             refreshCache();
-            String sig = layoutSignature();
+            String sig = layoutSignature(displayId);
             if (sig != null && sig.equals(prev)) return;
             if (now() >= end) return;
             prev = sig;
@@ -373,10 +388,14 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     private int[] screenSize() {
+        return screenSize(Display.DEFAULT_DISPLAY);
+    }
+
+    private int[] screenSize(int displayId) {
         DisplayMetrics dm = new DisplayMetrics();
         try {
             DisplayManager dmgr = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
-            Display d = dmgr == null ? null : dmgr.getDisplay(Display.DEFAULT_DISPLAY);
+            Display d = dmgr == null ? null : dmgr.getDisplay(displayId);
             if (d != null) {
                 d.getRealMetrics(dm);
                 if (dm.widthPixels > 0 && dm.heightPixels > 0) return new int[] {dm.widthPixels, dm.heightPixels};
@@ -392,7 +411,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
      * A keyguard with no credential can still be swiped away, so coordinate
      * swipes pass allowInsecureKeyguard.
      */
-    private void guardInput(boolean allowInsecureKeyguard) throws BridgeException {
+    private void guardInput(boolean allowInsecureKeyguard, int displayId) throws BridgeException {
+        // The background display stays active while the main screen is off
+        // or locked (scrcpy keep_active); only main-screen input needs the
+        // person-facing screen usable.
+        if (isBg(displayId)) return;
         if (!isScreenOn()) {
             throw BridgeException.notSent("screen_off", "The screen is off.");
         }
@@ -463,8 +486,19 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     private List<AccessibilityWindowInfo> windowsSafe() {
+        return windowsSafe(Display.DEFAULT_DISPLAY);
+    }
+
+    private List<AccessibilityWindowInfo> windowsSafe(int displayId) {
         try {
-            List<AccessibilityWindowInfo> ws = getWindows();
+            List<AccessibilityWindowInfo> ws;
+            if (isBg(displayId)) {
+                if (Build.VERSION.SDK_INT < 30) return Collections.emptyList();
+                android.util.SparseArray<List<AccessibilityWindowInfo>> all = getWindowsOnAllDisplays();
+                ws = all == null ? null : all.get(displayId);
+            } else {
+                ws = getWindows();
+            }
             if (ws == null || ws.isEmpty()) return Collections.emptyList();
             List<AccessibilityWindowInfo> filtered = new ArrayList<>(ws.size());
             for (AccessibilityWindowInfo w : ws) {
@@ -477,9 +511,22 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     private AccessibilityNodeInfo getActiveRoot() {
-        AccessibilityNodeInfo root = getRootInActiveWindow();
-        if (root != null) return root;
-        List<AccessibilityWindowInfo> windows = windowsSafe();
+        return getActiveRoot(Display.DEFAULT_DISPLAY);
+    }
+
+    private AccessibilityNodeInfo getActiveRoot(int displayId) {
+        if (!isBg(displayId)) {
+            AccessibilityNodeInfo root = getRootInActiveWindow();
+            if (root != null) return root;
+        }
+        List<AccessibilityWindowInfo> windows = windowsSafe(displayId);
+        // 0. Active window (the background display's foreground app)
+        for (AccessibilityWindowInfo w : windows) {
+            if (w.isActive()) {
+                AccessibilityNodeInfo r = w.getRoot();
+                if (r != null) return r;
+            }
+        }
         // 1. Focused window (covers dialogs/popups)
         for (AccessibilityWindowInfo w : windows) {
             if (w.isFocused()) {
@@ -520,6 +567,10 @@ public class PhoneAccessibilityService extends AccessibilityService {
      * keyboard emit events all the time.
      */
     private String foregroundPackage(List<AccessibilityWindowInfo> ws) {
+        return foregroundPackage(ws, Display.DEFAULT_DISPLAY);
+    }
+
+    private String foregroundPackage(List<AccessibilityWindowInfo> ws, int displayId) {
         for (int pass = 0; pass < 3; pass++) {
             for (AccessibilityWindowInfo w : ws) {
                 if (w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
@@ -527,11 +578,12 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 if (pass == 1 && !w.isFocused()) continue;
                 String pkg = windowPackage(w);
                 if (pkg != null) {
-                    lastAppPackage = pkg;
+                    if (!isBg(displayId)) lastAppPackage = pkg;
                     return pkg;
                 }
             }
         }
+        if (isBg(displayId)) return "";
         // The notification shade and the keyguard hide every app window; the
         // app underneath is still the one in the foreground.
         return !lastAppPackage.isEmpty() ? lastAppPackage : lastPackage;
@@ -539,6 +591,10 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
     public String foregroundPackage() {
         return foregroundPackage(windowsSafe());
+    }
+
+    public String foregroundPackage(int displayId) {
+        return foregroundPackage(windowsSafe(displayId), displayId);
     }
 
     private static String windowTypeName(int type) {
@@ -617,9 +673,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
      * @param nodeWindowId window the target node lives in, or -1 for raw coordinates
      * @param allowIme whether touching the keyboard is acceptable
      */
-    private void rejectIfCovered(int x, int y, int nodeWindowId, boolean allowIme) throws BridgeException {
+    private void rejectIfCovered(int x, int y, int nodeWindowId, boolean allowIme, int displayId) throws BridgeException {
         AccessibilityWindowInfo top = null;
-        for (AccessibilityWindowInfo w : windowsSafe()) { // topmost first
+        for (AccessibilityWindowInfo w : windowsSafe(displayId)) { // topmost first
             if (windowContains(w, x, y)) {
                 top = w;
                 break;
@@ -654,14 +710,22 @@ public class PhoneAccessibilityService extends AccessibilityService {
         return sensitiveOnScreen(windowsSafe());
     }
 
+    public String sensitiveOnScreen(int displayId) {
+        return sensitiveOnScreen(windowsSafe(displayId), displayId);
+    }
+
     private String sensitiveOnScreen(List<AccessibilityWindowInfo> ws) {
+        return sensitiveOnScreen(ws, Display.DEFAULT_DISPLAY);
+    }
+
+    private String sensitiveOnScreen(List<AccessibilityWindowInfo> ws, int displayId) {
         boolean on = Prefs.sensitiveGuardEnabled(this);
         // Every path that reads the screen comes through here first, so this
         // is where the per-node checks below learn the current setting.
         guardOn = on;
         hiddenTexts = on ? NotificationBridgeService.protectedTexts() : Collections.<String>emptySet();
         if (!on) return null;
-        String fg = foregroundPackage(ws);
+        String fg = foregroundPackage(ws, displayId);
         if (SensitiveApps.isSensitive(fg)) return fg;
         for (AccessibilityWindowInfo w : ws) {
             String pkg = windowPackage(w);
@@ -679,8 +743,12 @@ public class PhoneAccessibilityService extends AccessibilityService {
      *     capture its pixels or operate it.
      */
     public void guardScreen(boolean alsoOwnUi) throws BridgeException {
-        List<AccessibilityWindowInfo> ws = windowsSafe();
-        String blocked = sensitiveOnScreen(ws);
+        guardScreen(alsoOwnUi, Display.DEFAULT_DISPLAY);
+    }
+
+    public void guardScreen(boolean alsoOwnUi, int displayId) throws BridgeException {
+        List<AccessibilityWindowInfo> ws = windowsSafe(displayId);
+        String blocked = sensitiveOnScreen(ws, displayId);
         if (blocked != null) throw BridgeException.blockedApp(blocked);
         if (!alsoOwnUi) return;
         for (AccessibilityWindowInfo w : ws) {
@@ -767,11 +835,15 @@ public class PhoneAccessibilityService extends AccessibilityService {
      * cannot be cut out of a picture as reliably, so the picture is not taken.
      */
     public void guardPixels() throws BridgeException {
-        List<AccessibilityWindowInfo> ws = windowsSafe();
-        String blocked = sensitiveOnScreen(ws);
+        guardPixels(Display.DEFAULT_DISPLAY);
+    }
+
+    public void guardPixels(int displayId) throws BridgeException {
+        List<AccessibilityWindowInfo> ws = windowsSafe(displayId);
+        String blocked = sensitiveOnScreen(ws, displayId);
         if (blocked != null) throw BridgeException.blockedApp(blocked);
         if (!guardOn) return;
-        final long screenArea = (long) screenSize()[0] * screenSize()[1];
+        final long screenArea = (long) screenSize(displayId)[0] * screenSize(displayId)[1];
         final Map<String, String> names = protectedAppNames();
         final boolean texts = !hiddenTexts.isEmpty();
         if (!texts && names.isEmpty()) return;
@@ -821,6 +893,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
     /** What the user is looking at, reduced to what tells two screens apart. */
     public static final class Snapshot {
+        int displayId;
         String fgPkg;
         int windowId = -1;
         String title = "";
@@ -832,12 +905,17 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     public Snapshot snapshot() {
-        return snapshot(windowsSafe(), getActiveRoot());
+        return snapshot(Display.DEFAULT_DISPLAY);
     }
 
-    private Snapshot snapshot(List<AccessibilityWindowInfo> ws, AccessibilityNodeInfo root) {
+    public Snapshot snapshot(int displayId) {
+        return snapshot(windowsSafe(displayId), getActiveRoot(displayId), displayId);
+    }
+
+    private Snapshot snapshot(List<AccessibilityWindowInfo> ws, AccessibilityNodeInfo root, int displayId) {
         Snapshot s = new Snapshot();
-        s.fgPkg = foregroundPackage(ws);
+        s.displayId = displayId;
+        s.fgPkg = foregroundPackage(ws, displayId);
         if (root != null) {
             s.windowId = root.getWindowId();
             s.rootPkg = str(root.getPackageName());
@@ -869,11 +947,15 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
     }
 
-    /** Polls until pkg is the foreground app. */
+    /** Polls until pkg is the foreground app on the given display. */
     public boolean waitForForeground(String pkg, long maxMs) {
+        return waitForForeground(pkg, maxMs, Display.DEFAULT_DISPLAY);
+    }
+
+    public boolean waitForForeground(String pkg, long maxMs, int displayId) {
         long end = now() + maxMs;
         while (true) {
-            if (pkg.equals(foregroundPackage())) return true;
+            if (pkg.equals(foregroundPackage(displayId))) return true;
             if (now() >= end) return false;
             sleep(120);
         }
@@ -883,7 +965,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
     public boolean waitForChange(Snapshot before, long maxMs) {
         long end = now() + maxMs;
         while (true) {
-            Snapshot s = snapshot();
+            Snapshot s = snapshot(before.displayId);
             if (!s.sameWindow(before) || !eq(s.fgPkg, before.fgPkg)) return true;
             if (now() >= end) return false;
             sleep(120);
@@ -908,12 +990,18 @@ public class PhoneAccessibilityService extends AccessibilityService {
     private static final class Generation {
         final int gen;
         final int windowId;
+        final int displayId;
         final List<Entry> entries = new ArrayList<>();
         final Map<AccessibilityNodeInfo, Integer> index = new HashMap<>();
 
         Generation(int gen, int windowId) {
+            this(gen, windowId, Display.DEFAULT_DISPLAY);
+        }
+
+        Generation(int gen, int windowId, int displayId) {
             this.gen = gen;
             this.windowId = windowId;
+            this.displayId = displayId;
         }
 
         synchronized int idFor(ScreenTree.N n) {
@@ -970,14 +1058,18 @@ public class PhoneAccessibilityService extends AccessibilityService {
      * id is from an older tree, the node left the active window, or the view
      * was recycled for other content (RecyclerView / LazyColumn).
      */
-    private AccessibilityNodeInfo resolveNode(int nodeId) throws BridgeException {
+    private AccessibilityNodeInfo resolveNode(int nodeId, int displayId) throws BridgeException {
         Generation g = current;
         Entry e = g == null ? null : g.get(nodeId);
         if (e == null) throw stale(nodeId, "it does not belong to the latest tree");
+        if (g.displayId != displayId) {
+            throw stale(nodeId, "it belongs to a tree from display " + g.displayId
+                    + ", not display " + displayId);
+        }
         AccessibilityNodeInfo n = e.node;
         if (!n.refresh()) throw stale(nodeId, "the node is gone");
         if (!n.isVisibleToUser()) throw stale(nodeId, "the node is no longer visible");
-        AccessibilityNodeInfo root = getActiveRoot();
+        AccessibilityNodeInfo root = getActiveRoot(displayId);
         if (root == null || root.getWindowId() != n.getWindowId()) {
             throw stale(nodeId, "its window is no longer the active window");
         }
@@ -1004,14 +1096,28 @@ public class PhoneAccessibilityService extends AccessibilityService {
         boolean compact = !"json".equals(p.optString("format", "compact"));
         boolean onlyInteractive = p.optBoolean("only_interactive", true);
         int limit = Math.max(10, Math.min(p.optInt("max_nodes", 120), 300));
+        int displayId = displayId(p);
 
-        List<AccessibilityWindowInfo> ws = windowsSafe();
-        AccessibilityNodeInfo root = getActiveRoot();
+        List<AccessibilityWindowInfo> ws = windowsSafe(displayId);
+        // Launch grace (Pinky's launchGrace): right after an app lands on
+        // the background display, accessibility may not track the display
+        // yet. The first read after a launch waits up to 10 s for windows
+        // to appear instead of reporting an empty screen.
+        if (isBg(displayId) && ws.isEmpty() && p.optBoolean("_launch_grace", false)) {
+            long end = now() + 10000;
+            while (ws.isEmpty() && now() < end) {
+                sleep(250);
+                refreshCache();
+                ws = windowsSafe(displayId);
+            }
+        }
+        AccessibilityNodeInfo root = getActiveRoot(displayId);
         Capture cap = new Capture();
-        cap.snap = snapshot(ws, root);
+        cap.snap = snapshot(ws, root, displayId);
 
         JSONObject screen = new JSONObject();
         cap.screen = screen;
+        screen.put("display_id", displayId);
         screen.put("format", compact ? "compact" : "json");
         screen.put("package", cap.snap.fgPkg);
         if (root != null && !cap.snap.rootPkg.isEmpty() && !cap.snap.rootPkg.equals(cap.snap.fgPkg)) {
@@ -1025,9 +1131,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
         // Every tree a client ever receives is built here, so this one check
         // also covers the screen an allowed input led into (a tap on a
         // launcher icon, a link, the back button).
-        String blocked = sensitiveOnScreen(ws);
+        String blocked = sensitiveOnScreen(ws, displayId);
         if (blocked != null) {
-            current = new Generation(nextGen(), -1);
+            current = new Generation(nextGen(), -1, displayId);
             screen.put("truncated", false);
             screen.put("node_count", 0);
             screen.put("error", "blocked_app");
@@ -1038,7 +1144,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
 
         if (root == null) {
-            current = new Generation(nextGen(), -1);
+            current = new Generation(nextGen(), -1, displayId);
             screen.put("truncated", false);
             screen.put("node_count", 0);
             screen.put("error", "no_active_window");
@@ -1054,11 +1160,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
         int omitted = 0;
         if (kept.size() > limit) {
             omitted = kept.size() - limit;
-            kept = ScreenTree.trim(kept, limit, screenSize()[1]);
+            kept = ScreenTree.trim(kept, limit, screenSize(displayId)[1]);
             truncated[0] = true;
         }
 
-        Generation g = new Generation(nextGen(), root.getWindowId());
+        Generation g = new Generation(nextGen(), root.getWindowId(), displayId);
         StringBuilder lines = new StringBuilder();
         JSONArray nodes = new JSONArray();
         int count = 0;
@@ -1108,7 +1214,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
     /** A text match, reported as the row it belongs to so its id is one the tree shows. */
     private JSONObject matchJson(AccessibilityNodeInfo match, String matched) throws Exception {
-        AccessibilityNodeInfo row = actionableAncestor(match, false);
+        Generation g0 = current;
+        AccessibilityNodeInfo row = actionableAncestor(match, false, g0 == null ? 0 : g0.displayId);
         return candidateJson(row != null ? row : match, matched);
     }
 
@@ -1117,19 +1224,19 @@ public class PhoneAccessibilityService extends AccessibilityService {
      * transition, let it finish, since a tree taken halfway mixes two screens
      * and reports bounds that are still moving.
      */
-    private void steadyScreen() {
+    private void steadyScreen(int displayId) {
         long t = now();
         boolean busy = t - lastUiEventAt < 150;
         if (busy) settle(t, 150, 700);
-        String sig = windowsSignature();
+        String sig = windowsSignature(displayId);
         if (busy || sig == null) {
-            waitLayoutStable(900);
+            waitLayoutStable(900, displayId);
             refreshCache();
         }
     }
 
     public JSONObject getTree(JSONObject p) throws Exception {
-        steadyScreen();
+        steadyScreen(displayId(p));
         return new JSONObject().put("screen", captureScreen(p));
     }
 
@@ -1141,7 +1248,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         if (!p.optBoolean("return_tree", true)) return;
         settle(actionAt, SETTLE_QUIET_MS, SETTLE_MAX_MS);
         long stableBudget = Math.min(1200, Math.max(400, (actionAt + FINISH_TOTAL_BUDGET_MS) - now()));
-        waitLayoutStable(stableBudget);
+        waitLayoutStable(stableBudget, displayId(p));
         refreshCache();
         Capture cap = capture(p);
         if (before != null) {
@@ -1154,7 +1261,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
     /** The screen attached to a failed input, after whatever it set off has settled. */
     public JSONObject captureAfterFailure(JSONObject p) throws Exception {
         settle(now(), 150, 600);
-        waitLayoutStable(800);
+        waitLayoutStable(800, displayId(p));
         refreshCache();
         return captureScreen(p);
     }
@@ -1198,8 +1305,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
      * or anything covering most of the screen (a clickable WebView or root), which
      * would turn a click on a label into a click on the page.
      */
-    private AccessibilityNodeInfo actionableAncestor(AccessibilityNodeInfo n, boolean longClick) {
-        int[] size = screenSize();
+    private AccessibilityNodeInfo actionableAncestor(AccessibilityNodeInfo n, boolean longClick, int displayId) {
+        int[] size = screenSize(displayId);
         long half = (long) size[0] * size[1] / 2;
         Rect b = new Rect();
         AccessibilityNodeInfo cur = n;
@@ -1222,7 +1329,16 @@ public class PhoneAccessibilityService extends AccessibilityService {
      */
     private AccessibilityNodeInfo resolveSelector(String text, String resId, boolean longClick, JSONObject p)
             throws Exception {
-        AccessibilityNodeInfo root = getActiveRoot();
+        int displayId = displayId(p);
+        AccessibilityNodeInfo root = getActiveRoot(displayId);
+        if (root == null && isBg(displayId) && p.optBoolean("_launch_grace", false)) {
+            long end = now() + 10000;
+            while (root == null && now() < end) {
+                sleep(250);
+                refreshCache();
+                root = getActiveRoot(displayId);
+            }
+        }
         if (root == null) {
             throw BridgeException.notSent("no_active_window", "No active window to search.").withScreen();
         }
@@ -1254,7 +1370,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                     isExact = false;
                 } else return true;
             }
-            AccessibilityNodeInfo actionable = actionableAncestor(n, longClick);
+            AccessibilityNodeInfo actionable = actionableAncestor(n, longClick, displayId);
             AccessibilityNodeInfo target = actionable != null ? actionable : n;
             if (actionable != null) clickableTargets.add(target);
             Map<AccessibilityNodeInfo, String> bucket = isExact ? exact : partial;
@@ -1291,10 +1407,18 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
     private enum Gesture { COMPLETED, CANCELLED, REJECTED, TIMEOUT }
 
-    private Gesture runGesture(Path path, long durationMs) {
-        GestureDescription gd = new GestureDescription.Builder()
-                .addStroke(new GestureDescription.StrokeDescription(path, 0, durationMs))
-                .build();
+    private Gesture runGesture(Path path, long durationMs, int displayId) {
+        GestureDescription.Builder builder = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, durationMs));
+        if (isBg(displayId)) {
+            // GestureDescription.setDisplayId is API 30+; the background
+            // display needs Android 13 anyway. Note MIUI may drop injected
+            // input on background displays (Pinky issue #48), which is why
+            // node performAction is always tried first.
+            if (Build.VERSION.SDK_INT < 30) return Gesture.REJECTED;
+            builder.setDisplayId(displayId);
+        }
+        GestureDescription gd = builder.build();
         CountDownLatch latch = new CountDownLatch(1);
         AtomicReference<Gesture> result = new AtomicReference<>(Gesture.TIMEOUT);
         boolean dispatched = dispatchGesture(gd, new GestureResultCallback() {
@@ -1339,22 +1463,22 @@ public class PhoneAccessibilityService extends AccessibilityService {
     private static final long TAP_MS = 80;
     private static final long LONG_PRESS_MS = 700;
 
-    private Gesture tap(int x, int y, boolean longPress) {
+    private Gesture tap(int x, int y, boolean longPress, int displayId) {
         Path p = new Path();
         p.moveTo(x, y);
-        return runGesture(p, longPress ? LONG_PRESS_MS : TAP_MS);
+        return runGesture(p, longPress ? LONG_PRESS_MS : TAP_MS, displayId);
     }
 
-    private Gesture swipe(int x1, int y1, int x2, int y2, long durationMs) {
+    private Gesture swipe(int x1, int y1, int x2, int y2, long durationMs, int displayId) {
         Path p = new Path();
         p.moveTo(x1, y1);
         p.lineTo(x2, y2);
-        return runGesture(p, durationMs);
+        return runGesture(p, durationMs, displayId);
     }
 
     // ---------------------------------------------------------------- screenshot
 
-    private volatile int shotScreenW, shotScreenH, shotImageW, shotImageH;
+    private volatile int shotScreenW, shotScreenH, shotImageW, shotImageH, shotDisplayId;
 
     /** One screenshot is encoded at a time, off the main thread. */
     private static final Executor SHOT_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
@@ -1364,6 +1488,10 @@ public class PhoneAccessibilityService extends AccessibilityService {
     });
 
     public JSONObject takeScreenshotBase64(int maxWidth, int quality) throws Exception {
+        return takeScreenshotBase64(maxWidth, quality, Display.DEFAULT_DISPLAY);
+    }
+
+    public JSONObject takeScreenshotBase64(int maxWidth, int quality, int displayId) throws Exception {
         if (Build.VERSION.SDK_INT < 30) {
             throw BridgeException.failed("unsupported", "takeScreenshot requires Android 11+ (API 30)");
         }
@@ -1374,13 +1502,13 @@ public class PhoneAccessibilityService extends AccessibilityService {
         AtomicReference<JSONObject> outRef = new AtomicReference<>();
         AtomicReference<String> errRef = new AtomicReference<>();
 
-        AgentOverlay ov = overlay;
+        AgentOverlay ov = isBg(displayId) ? null : overlay;
         if (ov != null) ov.suppressForScreenshot(true);
         try {
             // Copying, scaling and compressing a full-screen bitmap takes long
             // enough to stall the main thread, which also delivers this
             // service's accessibility events; the callback runs elsewhere.
-            takeScreenshot(Display.DEFAULT_DISPLAY, SHOT_EXECUTOR, new TakeScreenshotCallback() {
+            takeScreenshot(displayId, SHOT_EXECUTOR, new TakeScreenshotCallback() {
                 @Override
                 public void onSuccess(ScreenshotResult screenshot) {
                     HardwareBuffer hb = screenshot.getHardwareBuffer();
@@ -1419,6 +1547,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
                         obj.put("screen_height", origH);
                         obj.put("image_width", imgW);
                         obj.put("image_height", imgH);
+                        obj.put("display_id", displayId);
+                        shotDisplayId = displayId;
                         shotScreenW = origW;
                         shotScreenH = origH;
                         shotImageW = imgW;
@@ -1464,32 +1594,33 @@ public class PhoneAccessibilityService extends AccessibilityService {
         if (!byNode && (x == null || y == null)) {
             throw BridgeException.notSent("invalid_args", "Provide node_id, text, res_id, or x and y.");
         }
-        guardInput(false);
+        int displayId = displayId(p);
+        guardInput(false, displayId);
 
-        Snapshot before = snapshot();
+        Snapshot before = snapshot(displayId);
         JSONObject out = new JSONObject();
 
         if (!byNode) {
             int tx = x;
             int ty = y;
             if ("screenshot".equals(p.optString("coord_space", "screen"))) {
-                if (shotImageW <= 0 || shotImageH <= 0) {
+                if (shotImageW <= 0 || shotImageH <= 0 || shotDisplayId != displayId) {
                     throw BridgeException.notSent("no_screenshot",
-                            "coord_space \"screenshot\" needs a phone_screenshot taken first.");
+                            "coord_space \"screenshot\" needs a phone_screenshot of this display taken first.");
                 }
                 tx = (int) Math.round((double) x * shotScreenW / shotImageW);
                 ty = (int) Math.round((double) y * shotScreenH / shotImageH);
             }
-            int[] size = screenSize();
+            int[] size = screenSize(displayId);
             if (tx < 0 || ty < 0 || tx >= size[0] || ty >= size[1]) {
                 throw BridgeException.notSent("out_of_bounds",
                         "(" + tx + "," + ty + ") is outside the " + size[0] + "x" + size[1] + " screen.");
             }
-            aimCursor(tx, ty);
-            rejectIfCovered(tx, ty, -1, true);
-            cursorPress(tx, ty, longClick ? LONG_PRESS_MS : TAP_MS);
+            if (!isBg(displayId)) aimCursor(tx, ty);
+            rejectIfCovered(tx, ty, -1, true, displayId);
+            if (!isBg(displayId)) cursorPress(tx, ty, longClick ? LONG_PRESS_MS : TAP_MS);
             long at = now();
-            requireCompleted(tap(tx, ty, longClick));
+            requireCompleted(tap(tx, ty, longClick, displayId));
             out.put("outcome", BridgeException.SENT);
             out.put("method", "gesture_xy");
             out.put("x", tx);
@@ -1499,7 +1630,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
 
         AccessibilityNodeInfo target = nodeId != null
-                ? resolveNode(nodeId)
+                ? resolveNode(nodeId, displayId)
                 : resolveSelector(text, resId, longClick, p);
         if (!target.isEnabled()) {
             throw BridgeException.notSent("node_disabled", "The target is disabled.").withScreen();
@@ -1511,13 +1642,14 @@ public class PhoneAccessibilityService extends AccessibilityService {
         // report ACTION_CLICK=true while only moving focus instead of firing
         // touch/pointer handlers on SPA tabs and custom controls. Deliver a
         // single real touch gesture up front so the click is never sent twice.
-        boolean preferGesture = isWebContentNode(target);
-        AccessibilityNodeInfo actionable = actionableAncestor(target, longClick);
+        boolean preferGesture = isWebContentNode(target) && !isBg(displayId);
+        AccessibilityNodeInfo actionable = actionableAncestor(target, longClick, displayId);
         // Either way the input lands on the target's centre; bring the cursor there first.
-        aimCursorAt(target, false);
+        // The cursor lives on the main display, so background clicks skip it.
+        if (!isBg(displayId)) aimCursorAt(target, false);
         long at = now();
         if (!preferGesture && actionable != null) {
-            cursorPressNode(target, longClick);
+            if (!isBg(displayId)) cursorPressNode(target, longClick);
             boolean ok = actionable.performAction(longClick
                     ? AccessibilityNodeInfo.ACTION_LONG_CLICK
                     : AccessibilityNodeInfo.ACTION_CLICK);
@@ -1540,15 +1672,15 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
         Rect r = new Rect();
         target.getBoundsInScreen(r);
-        int[] size = screenSize();
+        int[] size = screenSize(displayId);
         boolean onScreen = r.intersect(0, 0, size[0], size[1]) && r.width() >= 4 && r.height() >= 4;
         if (onScreen) {
             int cx = r.centerX();
             int cy = r.centerY();
-            rejectIfCovered(cx, cy, target.getWindowId(), false);
-            cursorPress(cx, cy, longClick ? LONG_PRESS_MS : TAP_MS);
+            rejectIfCovered(cx, cy, target.getWindowId(), false, displayId);
+            if (!isBg(displayId)) cursorPress(cx, cy, longClick ? LONG_PRESS_MS : TAP_MS);
             at = now();
-            requireCompleted(tap(cx, cy, longClick));
+            requireCompleted(tap(cx, cy, longClick, displayId));
             out.put("outcome", BridgeException.SENT);
             out.put("method", preferGesture ? "gesture_web" : "gesture_bounds_fallback");
             out.put("x", cx);
@@ -1557,7 +1689,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             return out;
         }
         if (preferGesture && actionable != null) {
-            cursorPressNode(target, longClick);
+            if (!isBg(displayId)) cursorPressNode(target, longClick);
             at = now();
             boolean ok = actionable.performAction(longClick
                     ? AccessibilityNodeInfo.ACTION_LONG_CLICK
@@ -1623,9 +1755,13 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     /** Reads the editor's IME options through the accessibility input method (API 33+). */
-    private ImeState imeState(AccessibilityNodeInfo target, long waitMs) {
+    private ImeState imeState(AccessibilityNodeInfo target, long waitMs, int displayId) {
         ImeState s = new ImeState();
-        if (Build.VERSION.SDK_INT < 33) return s;
+        // The accessibility input method tracks the main display's editor;
+        // on the background display (display_ime_policy=local) its state
+        // says nothing about the target field, so report unknown and let
+        // ACTION_SET_TEXT / ACTION_IME_ENTER carry the input.
+        if (isBg(displayId) || Build.VERSION.SDK_INT < 33) return s;
         long end = now() + waitMs;
         while (true) {
             try {
@@ -1683,8 +1819,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
     }
 
     /** Fallback for fields that reject ACTION_SET_TEXT: write through the input connection. */
-    private boolean commitViaIme(AccessibilityNodeInfo target, String text, boolean append) {
-        ImeState ime = imeState(target, 400);
+    private boolean commitViaIme(AccessibilityNodeInfo target, String text, boolean append, int displayId) {
+        ImeState ime = imeState(target, 400, displayId);
         if (!ime.known || ime.connection == null) return false;
         try {
             SurroundingText st = ime.connection.getSurroundingText(100000, 100000, 0);
@@ -1698,14 +1834,16 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
     }
 
-    private AccessibilityNodeInfo focusedInput() {
+    private AccessibilityNodeInfo focusedInput(int displayId) {
         AccessibilityNodeInfo f = null;
-        try {
-            f = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-        } catch (Exception ignored) {
+        if (!isBg(displayId)) {
+            try {
+                f = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            } catch (Exception ignored) {
+            }
         }
         if (f == null) {
-            AccessibilityNodeInfo root = getActiveRoot();
+            AccessibilityNodeInfo root = getActiveRoot(displayId);
             if (root != null) f = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
         }
         return f != null && f.isEditable() && f.isVisibleToUser() ? f : null;
@@ -1728,11 +1866,12 @@ public class PhoneAccessibilityService extends AccessibilityService {
         if (text == null && !submit) {
             throw BridgeException.notSent("invalid_args", "text is required unless submit is true.");
         }
-        guardInput(false);
+        int displayId = displayId(p);
+        guardInput(false, displayId);
 
         AccessibilityNodeInfo target;
         if (nodeId != null) {
-            target = resolveNode(nodeId);
+            target = resolveNode(nodeId, displayId);
             if (!target.isEditable()) {
                 throw BridgeException.notSent("not_editable", "node_id " + nodeId + " is not an input field.")
                         .withScreen();
@@ -1740,12 +1879,12 @@ public class PhoneAccessibilityService extends AccessibilityService {
         } else {
             // Typing into whichever field happens to come first would put text
             // in the wrong place without anyone noticing.
-            target = focusedInput();
+            target = focusedInput(displayId);
             if (target == null) {
                 JSONObject screen = captureScreen(p);
                 JSONArray candidates = new JSONArray();
                 List<AccessibilityNodeInfo> editables = new ArrayList<>();
-                walk(getActiveRoot(), n -> {
+                walk(getActiveRoot(displayId), n -> {
                     if (n.isEditable()) editables.add(n);
                     return editables.size() < 8;
                 });
@@ -1760,10 +1899,10 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
 
         // Typing has no touch point; the cursor only goes to the field it is about to fill.
-        aimCursorAt(target, true);
+        if (!isBg(displayId)) aimCursorAt(target, true);
 
-        Snapshot before = snapshot();
-        boolean imeBefore = imeBounds(windowsSafe()) != null;
+        Snapshot before = snapshot(displayId);
+        boolean imeBefore = imeBounds(windowsSafe(displayId)) != null;
         boolean password = isPasswordNode(target);
         String valueBefore = password ? "" : realText(target);
         JSONObject out = new JSONObject();
@@ -1797,7 +1936,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                             .withScreen();
                 }
                 at = now();
-                ok = commitViaIme(target, text, append);
+                ok = commitViaIme(target, text, append, displayId);
                 method = "ime_commit";
             }
             if (!ok) {
@@ -1847,7 +1986,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 reason = "value_mismatch";
             } else {
                 target.refresh();
-                ime = imeState(target, 500);
+                ime = imeState(target, 500, displayId);
                 boolean imeEnter = Build.VERSION.SDK_INT >= 30
                         && hasAction(target, AccessibilityAction.ACTION_IME_ENTER.getId());
                 // A multiline field (a chat box) turns "enter" into a newline;
@@ -1900,7 +2039,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                     out.put("outcome", BridgeException.SENT);
                     settle(at, SETTLE_QUIET_MS, SETTLE_MAX_MS);
                     refreshCache();
-                    Snapshot after = snapshot();
+                    Snapshot after = snapshot(displayId);
                     String effect;
                     if (!eq(before.fgPkg, after.fgPkg)) effect = "app_changed";
                     else if (!before.sameWindow(after)) effect = "window_changed";
@@ -1908,7 +2047,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                     else if (!password && !valueAtSubmit.trim().isEmpty() && realText(target).trim().isEmpty()) {
                         effect = "field_cleared";
                     } else if (!target.isFocused()) effect = "focus_moved";
-                    else if (imeBefore && imeBounds(windowsSafe()) == null) effect = "ime_hidden";
+                    else if (imeBefore && imeBounds(windowsSafe(displayId)) == null) effect = "ime_hidden";
                     else effect = "none_observed";
                     out.put("submit_effect", effect);
                 }
@@ -2074,16 +2213,16 @@ public class PhoneAccessibilityService extends AccessibilityService {
         String method;
     }
 
-    private Step scrollStep(AccessibilityNodeInfo node, String dir) throws BridgeException {
+    private Step scrollStep(AccessibilityNodeInfo node, String dir, int displayId) throws BridgeException {
         Step step = new Step();
         if (node != null) {
             int action = scrollActionFor(node, dir);
             if (action != 0) {
-                aimCursorAt(node, false);
+                if (!isBg(displayId)) aimCursorAt(node, false);
                 long at = now();
                 boolean ok = node.performAction(action);
                 long took = now() - at;
-                if (ok) cursorNudgeNode(node, dir);
+                if (ok && !isBg(displayId)) cursorNudgeNode(node, dir);
                 if (!ok && took > SLOW_ACTION_MS) {
                     throw BridgeException.unknown("action_timeout",
                             "The app took " + took + "ms to refuse the scroll; it may still have moved.")
@@ -2105,15 +2244,15 @@ public class PhoneAccessibilityService extends AccessibilityService {
 
         // Gesture fallback, kept inside the scrolling area and off the keyboard:
         // a swipe across Gboard would glide-type.
-        List<AccessibilityWindowInfo> ws = windowsSafe();
-        int[] size = screenSize();
+        List<AccessibilityWindowInfo> ws = windowsSafe(displayId);
+        int[] size = screenSize(displayId);
         Rect area = new Rect();
         int windowId = -1;
         if (node != null) {
             node.getBoundsInScreen(area);
             windowId = node.getWindowId();
         } else {
-            AccessibilityNodeInfo root = getActiveRoot();
+            AccessibilityNodeInfo root = getActiveRoot(displayId);
             if (root != null) {
                 root.getBoundsInScreen(area);
                 windowId = root.getWindowId();
@@ -2150,11 +2289,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 y1 = area.top + area.height() * far / 100;
                 y2 = area.top + area.height() * near / 100;
         }
-        aimCursor(x1, y1);
-        rejectIfCovered(x1, y1, windowId, false);
-        rejectIfCovered(x2, y2, windowId, false);
-        cursorDrag(x1, y1, x2, y2, 350);
-        requireCompleted(swipe(x1, y1, x2, y2, 350));
+        if (!isBg(displayId)) aimCursor(x1, y1);
+        rejectIfCovered(x1, y1, windowId, false, displayId);
+        rejectIfCovered(x2, y2, windowId, false, displayId);
+        if (!isBg(displayId)) cursorDrag(x1, y1, x2, y2, 350);
+        requireCompleted(swipe(x1, y1, x2, y2, 350, displayId));
         step.delivered = true;
         step.moved = null;
         step.method = "gesture_swipe";
@@ -2172,12 +2311,13 @@ public class PhoneAccessibilityService extends AccessibilityService {
         boolean exact = p.optBoolean("exact", false);
         int maxScrolls = Math.max(1, Math.min(p.optInt("max_scrolls", 8), 25));
         Integer nodeId = optInt(p, "node_id");
-        guardInput(false);
+        int displayId = displayId(p);
+        guardInput(false, displayId);
 
-        AccessibilityNodeInfo root = getActiveRoot();
+        AccessibilityNodeInfo root = getActiveRoot(displayId);
         AccessibilityNodeInfo node;
         if (nodeId != null) {
-            node = resolveNode(nodeId);
+            node = resolveNode(nodeId, displayId);
             if (!node.isScrollable()) {
                 throw BridgeException.notSent("not_scrollable", "node_id " + nodeId + " is not scrollable.")
                         .withScreen();
@@ -2186,7 +2326,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             node = pickScrollable(root, dir);
         }
 
-        Snapshot before = snapshot();
+        Snapshot before = snapshot(displayId);
         JSONObject out = new JSONObject();
         long loopEnd = Math.min(now() + SCROLL_LOOP_BUDGET_MS, deadline - TREE_RESERVE_MS);
         long at = now();
@@ -2208,7 +2348,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             }
             Step step;
             try {
-                step = scrollStep(node, dir);
+                step = scrollStep(node, dir, displayId);
             } catch (BridgeException e) {
                 // Earlier scrolls already moved the screen; report where it stopped.
                 if (scrolls == 0) throw e;
@@ -2229,7 +2369,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
             }
             settle(at, 200, 900);
             refreshCache();
-            root = getActiveRoot();
+            root = getActiveRoot(displayId);
             Scan after = scan(root, untilText, exact);
             if (untilText != null && after.match != null) {
                 seen = after;
@@ -2284,20 +2424,21 @@ public class PhoneAccessibilityService extends AccessibilityService {
             throw BridgeException.notSent("invalid_args", "A coordinate swipe needs x1, y1, x2 and y2.");
         }
         int duration = Math.max(50, Math.min(p.optInt("duration_ms", 300), 3000));
-        guardInput(true);
-        int[] size = screenSize();
+        int displayId = displayId(p);
+        guardInput(true, displayId);
+        int[] size = screenSize(displayId);
         for (int[] pt : new int[][] {{x1, y1}, {x2, y2}}) {
             if (pt[0] < 0 || pt[1] < 0 || pt[0] >= size[0] || pt[1] >= size[1]) {
                 throw BridgeException.notSent("out_of_bounds", "(" + pt[0] + "," + pt[1]
                         + ") is outside the " + size[0] + "x" + size[1] + " screen.");
             }
         }
-        aimCursor(x1, y1);
-        rejectIfCovered(x1, y1, -1, false);
-        Snapshot before = snapshot();
-        cursorDrag(x1, y1, x2, y2, duration);
+        if (!isBg(displayId)) aimCursor(x1, y1);
+        rejectIfCovered(x1, y1, -1, false, displayId);
+        Snapshot before = snapshot(displayId);
+        if (!isBg(displayId)) cursorDrag(x1, y1, x2, y2, duration);
         long at = now();
-        requireCompleted(swipe(x1, y1, x2, y2, duration));
+        requireCompleted(swipe(x1, y1, x2, y2, duration, displayId));
         JSONObject out = new JSONObject();
         out.put("outcome", BridgeException.SENT);
         out.put("method", "gesture_swipe_xy");
@@ -2316,6 +2457,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         if (text == null && textGone == null && pkg == null) {
             throw BridgeException.failed("invalid_args", "Provide text, text_gone or package.");
         }
+        int displayId = displayId(p);
         long timeout = Math.max(0, Math.min(p.optLong("timeout_ms", 5000), WAIT_MAX_MS));
         long start = now();
         long end = Math.min(start + timeout, deadline - TREE_RESERVE_MS);
@@ -2326,11 +2468,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
             refreshCache();
             // A wait can outlast the app it started in; matching text inside a
             // protected app would leak its screen one guess at a time.
-            guardScreen(false);
-            AccessibilityNodeInfo root = getActiveRoot();
+            guardScreen(false, displayId);
+            AccessibilityNodeInfo root = getActiveRoot(displayId);
             boolean ok = true;
             Scan s = null;
-            if (pkg != null && !pkg.equals(foregroundPackage())) ok = false;
+            if (pkg != null && !pkg.equals(foregroundPackage(displayId))) ok = false;
             if (ok && text != null) {
                 s = scan(root, text, exact);
                 if (s.match == null) ok = false;
@@ -2350,7 +2492,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         if (!matched) out.put("budget_exhausted", true);
         out.put("waited_ms", now() - start);
         if (p.optBoolean("return_tree", true)) {
-            steadyScreen();
+            steadyScreen(displayId);
             out.put("screen", captureScreen(p));
         } else if (hit != null) {
             captureScreen(p);
@@ -2364,6 +2506,10 @@ public class PhoneAccessibilityService extends AccessibilityService {
     // ---------------------------------------------------------------- global actions
 
     public JSONObject performGlobal(JSONObject p) throws Exception {
+        if (isBg(displayId(p))) {
+            throw BridgeException.notSent("unsupported_display_action",
+                    "Global actions apply to the main display only.");
+        }
         String a = p.optString("action", "").toLowerCase(Locale.ROOT);
         JSONObject out = new JSONObject();
         if ("wake".equals(a)) {

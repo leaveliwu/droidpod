@@ -40,6 +40,8 @@ var errorHints = map[string]string{
 	"blocked_notification":           "A notification from an app protected by Sensitive App Guard is showing (notification shade, lock screen or a banner), so no screenshot is taken. phone_get_tree still reads this screen with that notification left out. Close the shade or wait for the banner to go, then retry.",
 	"protected_ui":                   "Leave this screen with phone_global_action home or phone_open_app. Its tree can still be read with phone_get_tree; the pairing code is never included.",
 	"paused":                         "DroidPod is paused on the phone. Ask the user to tap Resume in the DroidPod app.",
+	"background_display_unavailable": "The background display could not be opened. Ask the user to check Background screen in DroidPod settings: switch on, wireless debugging on and paired, then tap the test button once.",
+	"unsupported_display_action":     "This tool works on the main display only. Use phone_get_tree, phone_screenshot, phone_click, phone_type, phone_scroll, phone_wait or phone_open_app with display:\"background\".",
 }
 
 // hiddenProtectedNote explains rows that are missing from a tree: content of a
@@ -131,6 +133,9 @@ func field(v any) string {
 func renderScreen(sc map[string]any) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "screen: package=%s", field(sc["package"]))
+	if did, ok := sc["display_id"]; ok {
+		fmt.Fprintf(&b, " display_id=%s", field(did))
+	}
 	if tp, _ := sc["tree_package"].(string); tp != "" {
 		fmt.Fprintf(&b, " tree_package=%s", tp)
 	}

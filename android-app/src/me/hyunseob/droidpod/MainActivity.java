@@ -896,7 +896,7 @@ public class MainActivity extends Activity {
         wadbForgetButton.setOnClickListener(v -> confirmForgetWadb());
         card.addView(buttonRow(wadbShellButton, wadbForgetButton), topMargin(14));
 
-        bgTestButton = button("测试后台屏幕", true);
+        bgTestButton = button("自检后台屏幕", true);
         bgTestButton.setOnClickListener(v -> testBackgroundScreen());
         bgStopButton = button("关闭后台屏幕", false);
         bgStopButton.setOnClickListener(v -> stopBackgroundScreen());
@@ -1197,23 +1197,73 @@ public class MainActivity extends Activity {
         }, "bg-test").start();
     }
 
-    // Accessibility may need a few seconds to track the new display
-    // (Pinky's launch grace); probe once a second for up to 10 s.
+    // Stage 3 self-check: on the background display, read the calculator
+    // tree through accessibility and tap 123×456= by node performAction
+    // (MIUI drops injected input on background displays), then read the
+    // result back. The main screen is never touched. Accessibility may
+    // need a few seconds to track the new display (launch grace).
     private void probeBackgroundDisplay(int displayId, StringBuilder prefix) {
         new Thread(() -> {
-            String result = "";
-            for (int i = 0; i < 10; i++) {
-                result = PhoneAccessibilityService.probeDisplay(displayId, "com.miui.calculator");
-                if (result.contains("计算器在该屏上")) break;
-                try {
-                    Thread.sleep(1000);
-                } catch (InterruptedException e) {
-                    break;
-                }
-            }
+            String result = runBackgroundSelfCheck(displayId);
             String text = prefix + result;
             runOnUiThread(() -> setWadbDetail(text));
-        }, "bg-probe").start();
+        }, "bg-selfcheck").start();
+    }
+
+    private String runBackgroundSelfCheck(int displayId) {
+        PhoneAccessibilityService ax = PhoneAccessibilityService.instance;
+        if (ax == null) return "自检失败：无障碍服务未运行";
+        try {
+            ax.guardScreen(true, displayId);
+            JSONObject treeParams = new JSONObject()
+                    .put("_display_id", displayId)
+                    .put("_launch_grace", true)
+                    .put("max_nodes", 300);
+            JSONObject tree = ax.getTree(treeParams).optJSONObject("screen");
+            int nodes = tree == null ? 0 : tree.optInt("node_count", 0);
+            String pkg = tree == null ? "" : tree.optString("package", "");
+            if (!"com.miui.calculator".equals(pkg)) {
+                return "自检失败：后台屏前台是 " + (pkg.isEmpty() ? "（无）" : pkg)
+                        + "，不是计算器；无障碍读到 " + nodes + " 个节点";
+            }
+            StringBuilder sb = new StringBuilder();
+            sb.append("无障碍读到 display ").append(displayId).append("：")
+                    .append(nodes).append(" 个节点，计算器在该屏上。\n");
+            // Clear any previous expression, then 123×456= by res_id.
+            String[] seq = {"btn_c_s", "digit_1", "digit_2", "digit_3", "op_mul",
+                    "digit_4", "digit_5", "digit_6", "btn_equal_s"};
+            for (String resId : seq) {
+                JSONObject clickParams = new JSONObject()
+                        .put("_display_id", displayId)
+                        .put("_launch_grace", true)
+                        .put("res_id", resId)
+                        .put("return_tree", false);
+                JSONObject out = ax.click(clickParams);
+                if (!BridgeException.SENT.equals(out.optString("outcome"))) {
+                    return sb + "自检失败：点 " + resId + " 未送达（"
+                            + out.optString("error_code", out.optString("outcome")) + "）";
+                }
+                Thread.sleep(350);
+            }
+            Thread.sleep(800);
+            JSONObject after = ax.getTree(treeParams).optJSONObject("screen");
+            String treeText = after == null ? "" : after.optString("tree", "");
+            boolean ok = treeText.contains("56088");
+            sb.append(ok
+                    ? "自检通过：后台屏计算器 123×456 = 56088，主屏未被占用。"
+                    : "自检未通过：读回的界面里没有 56088。");
+            if (!ok) {
+                // First lines of the tree are enough to see what it shows.
+                String[] lines = treeText.split("\n");
+                sb.append("\n界面前几行：");
+                for (int i = 0; i < Math.min(6, lines.length); i++) {
+                    sb.append("\n").append(lines[i]);
+                }
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return "自检失败：" + e;
+        }
     }
 
     private void stopBackgroundScreen() {

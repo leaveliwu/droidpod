@@ -79,7 +79,10 @@ final class RpcDispatcher {
         if (Prefs.isPaused(ctx) && !"pairing_code".equals(action)) {
             return BridgeException.guarded("paused", "DroidPod is paused on the phone.").toJson(true);
         }
-        boolean showOverlay = OVERLAY_ACTIONS.contains(action);
+        // The control indicator and cursor live on the main display;
+        // background-display actions do not show or move them.
+        boolean showOverlay = OVERLAY_ACTIONS.contains(action)
+                && PhoneAccessibilityService.displayId(p) == 0;
         PhoneAccessibilityService ax = showOverlay ? PhoneAccessibilityService.instance : null;
         if (!MUTATING.contains(action)) {
             boolean overlayStarted = startOverlay(ax, callerName, action);
@@ -316,6 +319,24 @@ final class RpcDispatcher {
             return openApp(p);
         }
 
+        // Internal: tsfunnel resolves the package, then starts it on the
+        // background display through scrcpy. Not an MCP tool.
+        if ("resolve_app".equals(action)) {
+            String appQuery = p.optString("app", "");
+            if (appQuery.trim().isEmpty()) {
+                throw BridgeException.notSent("invalid_args", "app is required.");
+            }
+            boolean guard = Prefs.sensitiveGuardEnabled(ctx);
+            if (guard && SensitiveApps.isSensitive(appQuery.trim())) {
+                throw BridgeException.blockedApp(appQuery.trim());
+            }
+            String targetPkg = resolveApp(appQuery);
+            if (guard && SensitiveApps.isSensitive(targetPkg)) {
+                throw BridgeException.blockedApp(targetPkg);
+            }
+            return new JSONObject().put("package", targetPkg);
+        }
+
         // Spike only (virtual-display-spike branch); not an MCP tool yet.
         // The Go side does not forward this action, so today it is reachable
         // only from the settings screen button.
@@ -350,16 +371,17 @@ final class RpcDispatcher {
         // Reading the tree of DroidPod's own screen is allowed (the pairing code
         // is redacted); capturing its pixels or operating it is not.
         boolean readsTree = "get_tree".equals(action) || "wait".equals(action);
+        int displayId = PhoneAccessibilityService.displayId(p);
         if (readsTree || SCREEN_INPUTS.contains(action)) {
-            ax.guardScreen(!readsTree);
+            ax.guardScreen(!readsTree, displayId);
         }
 
         if ("get_tree".equals(action)) {
             return ax.getTree(p);
         }
         if ("screenshot".equals(action)) {
-            ax.guardPixels();
-            return ax.takeScreenshotBase64(p.optInt("max_width", 540), p.optInt("quality", 75));
+            ax.guardPixels(displayId);
+            return ax.takeScreenshotBase64(p.optInt("max_width", 540), p.optInt("quality", 75), displayId);
         }
         if ("wait".equals(action)) {
             return ax.waitFor(p, deadline);
@@ -452,6 +474,10 @@ final class RpcDispatcher {
     }
 
     private JSONObject openApp(JSONObject p) throws Exception {
+        if (PhoneAccessibilityService.displayId(p) != 0) {
+            throw BridgeException.notSent("unsupported_display_action",
+                    "Background-display launches go through tsfunnel, not the app RPC.");
+        }
         String appQuery = p.optString("app", "");
         if (appQuery.trim().isEmpty()) throw BridgeException.notSent("invalid_args", "app is required.");
         boolean guard = Prefs.sensitiveGuardEnabled(ctx);
