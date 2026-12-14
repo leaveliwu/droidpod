@@ -54,6 +54,25 @@ settings open the Background screen card, turn it on, follow the deep links to e
 Developer options → Wireless debugging, enter the pairing code, and run the
 self-check once. After that, agents can open apps with `display:"background"`.
 
+## 三步上手（普通用户）
+
+1. **装 APK**：从本仓库 Release 下载 `droidpod-0.7.1-fork.1.apk` 安装。
+   这是 fork 的签名，和上游原版不同；装过原版的先卸载原版再装（配对会丢，需重新配对）。
+2. **开权限、配对**：打开 DroidPod，按「权限清单」逐项点按钮直达系统开关开好
+   （无障碍、通知读取、电池优化豁免、悬浮窗、通知权限）；再到「后台屏幕」卡
+   打开开关，按引导开开发者选项 → 无线调试，输入配对码配对一次，跑一次自检。
+   首页出现 MCP URL 和 6 位配对码即就绪。
+3. **复制提示词贴给 agent**：点首页「复制给 agent 的提示词」，贴给 Muse、
+   小豆、Cue、Today AI 等个人 agent。提示词里带本机 MCP 地址和全部使用约定，
+   agent 会自己连上；授权时在 DroidPod 确认页输入配对码，不要把配对码发到聊天里。
+
+悬浮球：后台工作时主屏贴边小球，点开看后台画面、操作步骤，给 agent 发消息，
+或点「回到对话」跳回 agent。提示词模板见
+[docs/agent-setup-prompt.md](docs/agent-setup-prompt.md)。
+
+已知限制：仅在 Mi 10S（安卓 13，MIUI）真机验过，其他机型未测；锁屏不能解锁；
+银行/支付/密码管理器等敏感 App 不碰；过夜保活尚未验证。
+
 <p align="center">
   <a href="https://hyunseob.github.io/droidpod/install.html"><strong>Install &amp; connect</strong></a> ·
   <a href="https://hyunseob.github.io/droidpod/?scene=apps#stage">Explore all three demos</a> ·

@@ -356,14 +356,7 @@ final class MainUi {
                 ui.connectionNames = "Device   " + address.group(1) + "\nTailnet  " + address.group(2);
             }
             if (lockMs == 0) {
-                ui.setupPrompt = "Help me connect my Android phone via DroidPod at " + url
-                        + " using Streamable HTTP and OAuth. "
-                        + (tailnetOnly ? "The MCP client must be on my tailnet. " : "")
-                        + "If you handle OAuth directly, use RFC 8628 Device Flow when advertised. Register for urn:ietf:params:oauth:grant-type:device_code and request phone:read without a localhost callback. "
-                        + "Show me the request code and verification link, keep tokens private and poll for approval. "
-                        + "If you cannot add a remote MCP server, guide me through connector settings. "
-                        + "I will enter the pairing code only on the DroidPod consent page. "
-                        + "Once authorized, call phone_status and report any setup issues.";
+                ui.setupPrompt = agentSetupPrompt(url, tailnetOnly);
             }
             if (clients > 0) {
                 ui.firstPrompt = "Call phone_status to check my Android phone. Based on my goals, suggest "
@@ -372,7 +365,14 @@ final class MainUi {
             ui.agentHint = clients > 0
                     ? "Paste the first prompt into a paired agent to check the connection and get ideas."
                     : tailnetOnly ? "Use a client on your tailnet. Cloud agents need Public Funnel in Settings."
-                    : "Paste the setup prompt into Muse, Grok Bot or another agent. If needed, add the MCP URL in connector settings.";
+                    : "点下面按钮复制提示词，贴给 Muse、小豆、Cue、Today AI 等个人 agent，它会自己连上这台手机。";
+        }
+        if (ui.setupPrompt == null) {
+            // Address not ready yet: still offer the prompt, it says so.
+            ui.setupPrompt = agentSetupPrompt("", tailnetOnly);
+            if (ui.agentHint == null || ui.agentHint.isEmpty()) {
+                ui.agentHint = "地址就绪后点下面按钮复制提示词，贴给你的个人 agent。";
+            }
         }
 
         List<BridgeState.ConnectedClient> clientList = st.connectedClients;
@@ -397,6 +397,39 @@ final class MainUi {
         ui.checksSummary = (done == 5 ? "5/5 ready" : done + "/5 ready") + (ui.showChecks ? " · Hide" : " · Show");
         ui.checksTone = done == 5 ? Tone.GREEN : Tone.AMBER;
         return ui;
+    }
+
+    // The one-tap prompt the user pastes into their personal agent.
+    // Keep in sync with docs/agent-setup-prompt.md ({{MCP_URL}} there is
+    // replaced with the live address here).
+    static String agentSetupPrompt(String url, boolean tailnetOnly) {
+        String address = url == null || url.isEmpty()
+                ? "（地址还没就绪：先等 DroidPod 首页出现 MCP URL，再重新复制这段提示词）"
+                : url;
+        return "请连接我的安卓手机。手机上装了 DroidPod，它把手机变成一个 MCP 服务器，"
+                + "地址是 " + address + " ，用 Streamable HTTP + OAuth 连接。"
+                + (tailnetOnly ? "注意：当前是 Tailnet Only 模式，你的 MCP 客户端必须在我的 Tailscale 网络里才能连。" : "")
+                + "\n\n连接方式：\n"
+                + "1. 把上面的地址加为远程 MCP 服务器。授权时请求 phone:read 和 phone:control 两个权限"
+                + "（只读不够，后台操作需要 control）。\n"
+                + "2. 如果你的平台需要先注册 OAuth 客户端：注册一个 public client，"
+                + "token_endpoint_auth_method 用 none，client secret 留空。\n"
+                + "3. 授权页面会要一个 6 位配对码，我只会在 DroidPod 的确认页上输入，"
+                + "不会发到聊天里，你也不要向我索要。令牌不要出现在聊天、文件或日志里。\n"
+                + "4. 连上后先调 phone_status，告诉我手机状态和有没有没开的权限。\n"
+                + "\n使用约定：\n"
+                + "- 优先用后台屏：phone_open_app、phone_get_tree、phone_click、phone_type、"
+                + "phone_scroll、phone_screenshot、phone_wait 都传 display:\"background\"，"
+                + "在隐藏的虚拟屏上操作，不占用我手里的主屏。后台屏打不开时如实告诉我，"
+                + "不要悄悄改用主屏。\n"
+                + "- 不要轮询。挂 phone_wait_event 长连接等事件：我在悬浮窗给你发的消息、"
+                + "后台屏掉线/恢复、需要我接管的界面，都会通过它立刻送达。"
+                + "收到 bg_user_message 后处理并调 phone_ack_messages 确认已读，"
+                + "这样悬浮球的未读标记才会消失。超时就用返回的游标重新挂上。\n"
+                + "- 我在手机悬浮窗里能看到后台画面和你的操作步骤，也能点「回到对话」跳回你这里。\n"
+                + "- 安全边界：银行、支付、密码管理器等敏感 App 不要碰（系统也会拦）；"
+                + "手机锁屏时你解不开，不要尝试；遇到登录、验证码、付款界面停下来找我，"
+                + "不要替我输入密码或付款。发消息给真人、发帖、下单付款前先经我确认。";
     }
 
     private void banner(Tone banner, boolean spinning, Tone indicator, Tone title) {

@@ -578,8 +578,8 @@ public class MainActivity extends Activity {
         agentHint = text("", 13, TEXT_DIM, false);
         agentHint.setLineSpacing(dp(2), 1f);
         agentGuide.addView(agentHint, topMargin(12));
-        firstPromptButton = button("Copy first prompt", true);
-        setupPromptButton = button("Copy setup prompt", false);
+        firstPromptButton = button("复制第一条提示词", true);
+        setupPromptButton = button("复制给 agent 的提示词", false);
         agentGuide.addView(firstPromptButton, topMargin(10));
         agentGuide.addView(setupPromptButton, topMargin(10));
         connectCard.addView(agentGuide);
