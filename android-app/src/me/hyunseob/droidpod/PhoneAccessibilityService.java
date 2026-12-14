@@ -1466,14 +1466,17 @@ public class PhoneAccessibilityService extends AccessibilityService {
     private Gesture tap(int x, int y, boolean longPress, int displayId) {
         Path p = new Path();
         p.moveTo(x, y);
-        return runGesture(p, longPress ? LONG_PRESS_MS : TAP_MS, displayId);
+        // Fork humanize: press time varies like a finger (60-160ms standard).
+        return runGesture(p, Humanize.tapDurationMs(longPress, Humanize.level(this)), displayId);
     }
 
     private Gesture swipe(int x1, int y1, int x2, int y2, long durationMs, int displayId) {
-        Path p = new Path();
-        p.moveTo(x1, y1);
-        p.lineTo(x2, y2);
-        return runGesture(p, durationMs, displayId);
+        int level = Humanize.level(this);
+        // Fork humanize: curved, eased path with jittered endpoints/duration.
+        int[] a = Humanize.jitter(x1, y1, level);
+        int[] b = Humanize.jitter(x2, y2, level);
+        return runGesture(Humanize.swipePath(a[0], a[1], b[0], b[1], level),
+                Humanize.swipeDurationMs(durationMs, level), displayId);
     }
 
     // ---------------------------------------------------------------- screenshot
@@ -1596,6 +1599,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
         int displayId = displayId(p);
         guardInput(false, displayId);
+        Humanize.pauseBeforeAction(this, foregroundPackage(displayId));
 
         Snapshot before = snapshot(displayId);
         JSONObject out = new JSONObject();
@@ -1616,6 +1620,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 throw BridgeException.notSent("out_of_bounds",
                         "(" + tx + "," + ty + ") is outside the " + size[0] + "x" + size[1] + " screen.");
             }
+            int[] jp = Humanize.jitter(tx, ty, Humanize.level(this));
+            tx = Math.max(0, Math.min(size[0] - 1, jp[0]));
+            ty = Math.max(0, Math.min(size[1] - 1, jp[1]));
             if (!isBg(displayId)) aimCursor(tx, ty);
             rejectIfCovered(tx, ty, -1, true, displayId);
             if (!isBg(displayId)) cursorPress(tx, ty, longClick ? LONG_PRESS_MS : TAP_MS);
@@ -1642,7 +1649,11 @@ public class PhoneAccessibilityService extends AccessibilityService {
         // report ACTION_CLICK=true while only moving focus instead of firing
         // touch/pointer handlers on SPA tabs and custom controls. Deliver a
         // single real touch gesture up front so the click is never sent twice.
-        boolean preferGesture = isWebContentNode(target) && !isBg(displayId);
+        // Fork humanize: on the main display a real touch at a randomized
+        // point looks like a finger; ACTION_CLICK has no touch at all. The
+        // background display keeps performAction (MIUI drops bg gestures).
+        boolean preferGesture = !isBg(displayId)
+                && (isWebContentNode(target) || Humanize.level(this) != Humanize.OFF);
         AccessibilityNodeInfo actionable = actionableAncestor(target, longClick, displayId);
         // Either way the input lands on the target's centre; bring the cursor there first.
         // The cursor lives on the main display, so background clicks skip it.
@@ -1675,8 +1686,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
         int[] size = screenSize(displayId);
         boolean onScreen = r.intersect(0, 0, size[0], size[1]) && r.width() >= 4 && r.height() >= 4;
         if (onScreen) {
-            int cx = r.centerX();
-            int cy = r.centerY();
+            int[] tp = Humanize.tapPoint(r, Humanize.level(this));
+            int cx = tp[0];
+            int cy = tp[1];
             rejectIfCovered(cx, cy, target.getWindowId(), false, displayId);
             if (!isBg(displayId)) cursorPress(cx, cy, longClick ? LONG_PRESS_MS : TAP_MS);
             at = now();
@@ -1868,6 +1880,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
         int displayId = displayId(p);
         guardInput(false, displayId);
+        Humanize.pauseBeforeAction(this, foregroundPackage(displayId));
 
         AccessibilityNodeInfo target;
         if (nodeId != null) {
@@ -1923,10 +1936,8 @@ public class PhoneAccessibilityService extends AccessibilityService {
                         "append is not available on password fields, whose content cannot be read.");
             }
             String finalText = append ? valueBefore + text : text;
-            Bundle args = new Bundle();
-            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, finalText);
             at = now();
-            boolean ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+            boolean ok = setTextHumanized(target, finalText, password);
             long took = now() - at;
             String method = "set_text";
             if (!ok) {
@@ -2368,6 +2379,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 break;
             }
             settle(at, 200, 900);
+            if (untilText != null) {
+                Humanize.pauseBeforeAction(this, foregroundPackage(displayId));
+            }
             refreshCache();
             root = getActiveRoot(displayId);
             Scan after = scan(root, untilText, exact);
@@ -2526,12 +2540,14 @@ public class PhoneAccessibilityService extends AccessibilityService {
             out.put("is_locked", isLocked());
             return out;
         }
+        if ("unlock".equals(a)) return unlockPhone();
         int code;
         if ("back".equals(a)) code = GLOBAL_ACTION_BACK;
         else if ("home".equals(a)) code = GLOBAL_ACTION_HOME;
         else if ("recents".equals(a)) code = GLOBAL_ACTION_RECENTS;
         else if ("notifications".equals(a)) code = GLOBAL_ACTION_NOTIFICATIONS;
-        else throw BridgeException.notSent("invalid_args", "Unsupported global action: " + a);
+        else throw BridgeException.notSent("invalid_args",
+                "Unsupported global action: " + a + " (use back, home, recents, notifications, wake or unlock)");
 
         if (!isScreenOn()) throw BridgeException.notSent("screen_off", "The screen is off.");
         Snapshot before = snapshot();
@@ -2543,6 +2559,169 @@ public class PhoneAccessibilityService extends AccessibilityService {
         out.put("action", a);
         finishAction(out, before, at, p);
         return out;
+    }
+
+    /**
+     * Fork humanize typing: fill progressively in small chunks with irregular
+     * delays instead of one instant ACTION_SET_TEXT. Password fields and
+     * humanize-off keep the single set. Returns false only if the first set
+     * is refused, so the caller's IME fallback still runs.
+     */
+    private boolean setTextHumanized(AccessibilityNodeInfo target, String finalText, boolean password) {
+        int level = Humanize.level(this);
+        if (level == Humanize.OFF || password || finalText.length() <= 2) {
+            Bundle args = new Bundle();
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, finalText);
+            return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+        }
+        int i = 0;
+        while (i < finalText.length()) {
+            int end = Math.min(finalText.length(), i + Humanize.typeChunkChars(level));
+            if (end < finalText.length() && Character.isHighSurrogate(finalText.charAt(end - 1))) end++;
+            Bundle args = new Bundle();
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                    finalText.substring(0, end));
+            if (!target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+                if (i == 0) return false;
+                Bundle all = new Bundle();
+                all.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, finalText);
+                return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, all);
+            }
+            i = end;
+            if (i < finalText.length()) sleep(Humanize.typeChunkDelayMs(level));
+        }
+        return true;
+    }
+
+    /**
+     * Fork auto-unlock (opt-in, default off): wake, swipe up, then tap the
+     * lock-screen keypad / fill the password field with the PIN the user
+     * stored in settings (Keystore-encrypted, see UnlockStore). The PIN is
+     * never logged or returned. Three failures wipe it and disable the
+     * feature, so a wrong PIN cannot lock the phone out.
+     */
+    public JSONObject unlockPhone() throws Exception {
+        JSONObject out = new JSONObject();
+        if (!isLocked()) {
+            out.put("outcome", BridgeException.SENT);
+            out.put("is_locked", false);
+            out.put("already_unlocked", true);
+            return out;
+        }
+        if (!UnlockStore.enabled(this)) {
+            throw BridgeException.notSent("auto_unlock_off",
+                    "The phone is locked and auto-unlock is off. The user can enable it in "
+                    + "DroidPod settings and store the lock PIN there; until then only the "
+                    + "user can unlock the phone.");
+        }
+        String pin = UnlockStore.readPin(this);
+        if (pin == null || pin.isEmpty()) {
+            throw BridgeException.notSent("auto_unlock_off",
+                    "Auto-unlock is on but no usable PIN is stored; the user must set it again in DroidPod settings.");
+        }
+        wakeScreen(this);
+        sleep(600);
+        int[] size = screenSize();
+        swipe(size[0] / 2, (int) (size[1] * 0.82), size[0] / 2, (int) (size[1] * 0.35),
+                320, Display.DEFAULT_DISPLAY);
+        sleep(900);
+        boolean entered = enterPinOnKeyguard(pin);
+        long end = now() + 4000;
+        while (isLocked() && now() < end) sleep(200);
+        if (!isLocked()) {
+            UnlockStore.noteSuccess(this);
+            out.put("outcome", BridgeException.SENT);
+            out.put("is_locked", false);
+            out.put("unlocked", true);
+            return out;
+        }
+        int failures = UnlockStore.noteFailure(this);
+        boolean wiped = failures >= UnlockStore.MAX_FAILURES;
+        if (wiped) notifyAutoUnlockDisabled();
+        throw BridgeException.notSent("unlock_failed",
+                "Auto-unlock did not unlock the phone (entered=" + entered + ", failures="
+                + failures + (wiped ? "; stored PIN wiped, feature disabled" : "")
+                + "). Do not retry in a loop; ask the user to unlock or check the PIN in settings.")
+                .put("is_locked", true);
+    }
+
+    private void notifyAutoUnlockDisabled() {
+        try {
+            android.app.NotificationManager nm =
+                    (android.app.NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm == null) return;
+            android.app.Notification n = new android.app.Notification.Builder(this, BridgeService.ALERT_CHANNEL_ID)
+                    .setContentTitle("自动解锁已停用")
+                    .setContentText("连续解锁失败，保存的 PIN 已清除。请在 DroidPod 设置里重新开启自动解锁。")
+                    .setSmallIcon(R.drawable.ic_stat_droidpod)
+                    .setAutoCancel(true)
+                    .build();
+            nm.notify(4242, n);
+        } catch (Exception ignored) {
+        }
+    }
+
+    /** Taps keypad digits by their visible labels, or fills a password field. */
+    private boolean enterPinOnKeyguard(String pin) {
+        AccessibilityNodeInfo root = getActiveRoot(Display.DEFAULT_DISPLAY);
+        if (root != null) {
+            final AccessibilityNodeInfo[] field = new AccessibilityNodeInfo[1];
+            walk(root, n -> {
+                if (n.isEditable() && field[0] == null) field[0] = n;
+                return field[0] == null;
+            });
+            if (field[0] != null) {
+                field[0].performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+                Bundle args = new Bundle();
+                args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, pin);
+                boolean ok = field[0].performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+                if (ok) {
+                    sleep(300);
+                    if (Build.VERSION.SDK_INT >= 30) {
+                        field[0].performAction(AccessibilityAction.ACTION_IME_ENTER.getId());
+                    }
+                    return true;
+                }
+            }
+        }
+        for (int i = 0; i < pin.length(); i++) {
+            AccessibilityNodeInfo key = findKeyguardKey(pin.substring(i, i + 1));
+            if (key == null) return false;
+            Rect r = new Rect();
+            key.getBoundsInScreen(r);
+            if (r.width() < 4 || r.height() < 4) {
+                if (!key.performAction(AccessibilityNodeInfo.ACTION_CLICK)) return false;
+            } else {
+                tap(r.centerX(), r.centerY(), false, Display.DEFAULT_DISPLAY);
+            }
+            sleep(180 + (i % 3) * 70);
+            if (!isLocked()) return true;
+        }
+        if (isLocked()) {
+            for (String label : new String[] {"OK", "确认", "Enter", "完成"}) {
+                AccessibilityNodeInfo ok = findKeyguardKey(label);
+                if (ok != null) {
+                    ok.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                    break;
+                }
+            }
+        }
+        return true;
+    }
+
+    private AccessibilityNodeInfo findKeyguardKey(String label) {
+        AccessibilityNodeInfo root = getActiveRoot(Display.DEFAULT_DISPLAY);
+        if (root == null) return null;
+        final AccessibilityNodeInfo[] found = new AccessibilityNodeInfo[1];
+        walk(root, n -> {
+            String[] td = shownText(n);
+            if (label.equals(td[0].trim()) || label.equals(td[1].trim())) {
+                found[0] = n;
+                return false;
+            }
+            return true;
+        });
+        return found[0];
     }
 
     /**

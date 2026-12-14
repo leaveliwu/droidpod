@@ -42,6 +42,16 @@ screen so the agent can work without taking over the phone in your hand:
   available as a second delivery path (see [docs/agent-events.md](docs/agent-events.md)).
 - **Permissions card.** Settings lists every permission with its purpose and a button
   that deep-links straight to that system switch.
+- **Human-like input.** Taps land at randomized points with varied press times,
+  swipes follow eased curves, actions are paced with irregular pauses, typing is
+  progressive, and a per-app rate guard slows bursts down (settings: off/light/
+  standard, default standard). This makes input look less mechanical; it cannot
+  hide that an accessibility service is running or that the background display
+  is virtual.
+- **Auto-unlock (opt-in, default off).** Store the lock PIN in settings
+  (Keystore-encrypted, never returned to agents) and `phone_global_action`
+  `unlock` wakes the phone and enters it. Three failures wipe the PIN.
+  Spare-phone feature: a lost phone with this on has effectively no lock.
 
 Verified on a Mi 10S (Android 13, MIUI) on 2026-12-14: background display, capsule,
 back-to-conversation and long-connection message delivery end to end. Overnight
@@ -56,7 +66,7 @@ self-check once. After that, agents can open apps with `display:"background"`.
 
 ## 三步上手（普通用户）
 
-1. **装 APK**：从本仓库 Release 下载 `droidpod-0.7.1-fork.1.apk` 安装。
+1. **装 APK**：从本仓库 Release 下载 `droidpod-0.7.1-fork.2.apk` 安装。
    这是 fork 的签名，和上游原版不同；装过原版的先卸载原版再装（配对会丢，需重新配对）。
 2. **开权限、配对**：打开 DroidPod，按「权限清单」逐项点按钮直达系统开关开好
    （无障碍、通知读取、电池优化豁免、悬浮窗、通知权限）；再到「后台屏幕」卡
@@ -70,8 +80,9 @@ self-check once. After that, agents can open apps with `display:"background"`.
 或点「回到对话」跳回 agent。提示词模板见
 [docs/agent-setup-prompt.md](docs/agent-setup-prompt.md)。
 
-已知限制：仅在 Mi 10S（安卓 13，MIUI）真机验过，其他机型未测；锁屏不能解锁；
-银行/支付/密码管理器等敏感 App 不碰；过夜保活尚未验证。
+已知限制：仅在 Mi 10S（安卓 13，MIUI）真机验过，其他机型未测；锁屏解锁需在设置里
+开启自动解锁并存 PIN（默认关）；银行/支付/密码管理器等敏感 App 不碰；过夜保活尚未验证；
+拟人优化藏不住无障碍服务存在和虚拟屏标志。
 
 <p align="center">
   <a href="https://hyunseob.github.io/droidpod/install.html"><strong>Install &amp; connect</strong></a> ·
@@ -215,7 +226,8 @@ and can request a screenshot when it needs visual context.
 
 ## Known limitations
 
-- DroidPod cannot unlock your phone. Waking the display depends on the device.
+- DroidPod cannot unlock your phone unless you enable auto-unlock in settings
+  (fork, opt-in) and store the lock PIN there. Waking the display depends on the device.
 - Screenshots require Android 11 or newer. Android versions below 17 are untested.
 - Some manufacturers restrict background services even after battery optimization is disabled.
 - Webhook deliveries are not retried.

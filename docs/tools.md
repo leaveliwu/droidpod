@@ -14,7 +14,7 @@ line per node.
 | `phone_click` | Click by `node_id`, `text`, `res_id`, or `x`/`y` (`coord_space: "screenshot"` for image pixels); `long_click`, `display`. Never delivered twice |
 | `phone_type` | Set the text of the focused field or of `node_id` (any Unicode); `append`, `submit` (the field's IME action), `display` |
 | `phone_scroll` | Scroll by `direction`, keep going `until_text` is visible (optional `exact: true`), or swipe between coordinates. `display` |
-| `phone_global_action` | Main display only: `back`, `home`, `recents`, `notifications`, `wake` (`wake` cannot unlock) |
+| `phone_global_action` | Main display only: `back`, `home`, `recents`, `notifications`, `wake`, `unlock` (auto-unlock with the PIN stored in settings; opt-in, default off) |
 | `phone_list_apps` | Installed launchable apps, optionally filtered by `query` (10-minute cache; aliases such as 备忘录/`notes` resolve to the phone's label) |
 | `phone_open_app` | Launch by package or display name; `launched` reports whether it reached the foreground of the chosen display. `display` |
 | `phone_open_url` | Main display only: open an `http(s)` URL (app schemes need `allow_deep_link: true`; `intent:`, `file:`, `content:` are refused) |
@@ -128,3 +128,27 @@ windows: system com.android.systemui [0,0,1080,91] | app com.android.settings "S
   background display alike), `protected_ui` (DroidPod's own screen) and, over
   HTTP, `503 server_paused` are refusals by design. Each `hint` says how to move on; none of them can be
   switched off through MCP, and agents must not try another capture or input method to bypass them.
+
+## Human-like input and auto-unlock (fork)
+
+Input is shaped on the phone to look less mechanical (settings card
+「拟人优化与自动解锁」: off / light / standard, default standard): tap points
+randomized inside the element, press times 60-160 ms, curved eased swipes with
+jittered endpoints, irregular pauses between actions (300-1200 ms standard,
+occasional longer think-pause), progressive chunked typing, and a per-app rate
+guard that slows actions past 40/minute in one app (`phone_status.rate_guard`
+reports it; `phone_status.humanize_level` shows the level). Agents should not
+add their own fixed delays on top.
+
+Honest limits: this cannot hide that an accessibility service is enabled
+(apps can enumerate it) or that the background display is virtual (apps can
+check which display they are on). It only removes the mechanical timing and
+geometry fingerprints.
+
+Auto-unlock is opt-in and off by default. The user stores the lock PIN in
+settings; it is Keystore-encrypted, never logged or returned to agents, and
+wiped after three failed unlocks or when the switch is turned off.
+`phone_global_action` `unlock` wakes the phone, swipes up and taps the
+keypad / fills the password field. `auto_unlock_off` means only the user can
+unlock; `unlock_failed` must not be retried in a loop. Treat it as a
+spare-phone feature: a lost phone with auto-unlock on has effectively no lock.

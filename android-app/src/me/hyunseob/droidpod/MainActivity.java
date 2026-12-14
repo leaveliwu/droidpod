@@ -814,6 +814,7 @@ public class MainActivity extends Activity {
         container.addView(buildPermissionsCard(), topMargin(14));
         container.addView(buildWadbCard(), topMargin(14));
         container.addView(buildAgentEventsCard(), topMargin(14));
+        container.addView(buildHumanizeUnlockCard(), topMargin(14));
 
         // 4) Version & security footer
         TextView footer = text("DroidPod v" + appVersionName() + " · OAuth 2.0 (PKCE S256) · Standalone tsnet",
@@ -1057,6 +1058,92 @@ public class MainActivity extends Activity {
             addAgentSwitch(card, t[0], t[1], Webhooks.agentEventTypeEnabled(this, t[0]));
         }
         return card;
+    }
+
+    // ---- Humanize + auto-unlock card (fork) ------------------------------
+    // Human-like input shaping (default standard) and optional lock-screen
+    // auto-unlock with a Keystore-encrypted PIN (default off).
+
+    private LinearLayout buildHumanizeUnlockCard() {
+        LinearLayout card = card();
+        card.addView(text("拟人优化与自动解锁", 16, TEXT, true));
+        TextView desc = text("拟人优化：点击落点和按下时长随机、滑动走曲线、动作间随机停顿、"
+                + "打字逐段输入、同一 App 操作太密会自动放慢。目的是让操作更像真人手指，"
+                + "减少被 App 风控识别为自动化的概率。藏不住的：无障碍服务开着、"
+                + "后台屏是虚拟屏，App 理论上能查到，这两点改不掉。"
+                + "标准档最像真人但最慢，关掉最快但最机械。",
+                12, TEXT_DIM, false);
+        desc.setLineSpacing(dp(2), 1f);
+        card.addView(desc, topMargin(4));
+
+        LinearLayout levelRow = new LinearLayout(this);
+        levelRow.setOrientation(LinearLayout.HORIZONTAL);
+        String[] labels = {"关", "轻", "标准"};
+        Button[] levelButtons = new Button[3];
+        for (int i = 0; i < 3; i++) {
+            final int level = i;
+            levelButtons[i] = button("拟人：" + labels[i], Humanize.level(this) == i);
+            levelButtons[i].setOnClickListener(v -> {
+                Humanize.setLevel(this, level);
+                for (int j = 0; j < 3; j++) {
+                    levelButtons[j].setText((j == level ? "● " : "") + "拟人：" + labels[j]);
+                }
+            });
+            if (Humanize.level(this) == i) levelButtons[i].setText("● 拟人：" + labels[i]);
+            levelRow.addView(levelButtons[i], new LinearLayout.LayoutParams(0,
+                    ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        }
+        card.addView(levelRow, topMargin(12));
+
+        TextView unlockDesc = text("自动解锁（默认关）：开启后把锁屏 PIN/密码存在手机里"
+                + "（加密存储，不明文落盘、不回传 agent），agent 锁屏时能自己解锁继续干活。"
+                + "风险直说：手机丢了、又开了这个，等于锁屏白设——只建议备用机开，主力机别开。"
+                + "连续解锁失败 3 次会自动清除 PIN 并停用，防锁死。关掉开关立刻清除 PIN。",
+                12, TEXT_DIM, false);
+        unlockDesc.setLineSpacing(dp(2), 1f);
+        card.addView(unlockDesc, topMargin(14));
+
+        LinearLayout unlockRow = new LinearLayout(this);
+        unlockRow.setOrientation(LinearLayout.HORIZONTAL);
+        unlockRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView unlockLabel = text("自动解锁", 13, TEXT, true);
+        unlockRow.addView(unlockLabel, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Switch unlockSwitch = new Switch(this);
+        unlockSwitch.setChecked(UnlockStore.enabled(this));
+        unlockSwitch.setContentDescription("自动解锁");
+        unlockSwitch.setOnCheckedChangeListener((v, on) -> {
+            if (on) {
+                promptUnlockPin(unlockSwitch);
+            } else {
+                UnlockStore.clear(this);
+            }
+        });
+        unlockRow.addView(unlockSwitch);
+        card.addView(unlockRow, topMargin(10));
+        return card;
+    }
+
+    private void promptUnlockPin(Switch unlockSwitch) {
+        EditText input = new EditText(this);
+        input.setInputType(android.text.InputType.TYPE_CLASS_TEXT
+                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        input.setHint("锁屏 PIN 或密码");
+        new AlertDialog.Builder(this)
+                .setTitle("设置自动解锁")
+                .setMessage("输入这台手机的锁屏 PIN/密码。它会加密存在手机本地，"
+                        + "只用于锁屏时自动解锁，不会发给 agent 或任何服务器。"
+                        + "只建议备用机开启。")
+                .setView(input)
+                .setNegativeButton("取消", (d, w) -> unlockSwitch.setChecked(false))
+                .setPositiveButton("保存并开启", (d, w) -> {
+                    String pin = input.getText().toString();
+                    if (pin.isEmpty() || !UnlockStore.savePin(this, pin)) {
+                        unlockSwitch.setChecked(false);
+                    }
+                })
+                .setOnCancelListener(d -> unlockSwitch.setChecked(false))
+                .show();
     }
 
     private void addAgentSwitch(LinearLayout card, String type, String label, boolean checked) {

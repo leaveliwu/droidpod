@@ -48,6 +48,12 @@ final class Prefs {
     /** Agent event bridge (stage 6): master switch, default off. */
     public static final String KEY_AGENT_EVENTS = "agent_events";
     public static String agentEventKey(String type) { return "agent_event_" + type; }
+    /** Human-like input shaping level (fork): 0 off, 1 light, 2 standard (default). */
+    public static final String KEY_HUMANIZE_LEVEL = "humanize_level";
+    /** Auto-unlock (fork): default off; PIN stored Keystore-encrypted, see UnlockStore. */
+    public static final String KEY_AUTO_UNLOCK = "auto_unlock";
+    public static final String KEY_UNLOCK_PIN_ENC = "unlock_pin_enc";
+    public static final String KEY_UNLOCK_FAILURES = "unlock_failures";
     private static volatile Pattern pairingCodePattern;
     /** The saved webhook URL and signing secret, blanked out of DroidPod's own screen like the code. */
     private static volatile String[] webhookRedactions = new String[0];

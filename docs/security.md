@@ -62,7 +62,10 @@ DroidPod gives whoever holds a token the ability to operate your phone. Treat it
 - **Password masking.** Password fields are flagged `password` and their contents are never read back, not
   even their length. Agents can still type into them.
 - **Narrow launch surface.** `phone_open_url` opens `http(s)` only unless a deep link is explicitly allowed,
-  and never `intent:`, `file:` or `content:` URLs. A locked phone is never unlocked.
+  and never `intent:`, `file:` or `content:` URLs. A locked phone is unlocked only when the user enabled auto-unlock in settings
+  (fork, opt-in, default off) and stored the lock PIN there; it is kept
+  Keystore-encrypted, never logged or returned to clients, and wiped after
+  three failed attempts or when the switch is turned off.
 
 **What you should know before relying on it**
 

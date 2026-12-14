@@ -315,6 +315,18 @@ final class RpcDispatcher {
             out.put("post_notifications_granted", postNotifsGranted);
             out.put("screen_on", pm != null && pm.isInteractive());
             out.put("is_locked", km != null && km.isKeyguardLocked());
+            // Fork: humanize level + auto-unlock state (never the PIN).
+            out.put("humanize_level", Humanize.levelName(Humanize.level(ctx)));
+            JSONObject autoUnlock = new JSONObject();
+            autoUnlock.put("enabled", UnlockStore.enabled(ctx));
+            autoUnlock.put("failures", UnlockStore.failures(ctx));
+            out.put("auto_unlock", autoUnlock);
+            String fg = ax != null ? ax.foregroundPackage() : PhoneAccessibilityService.lastPackage;
+            int rate = Humanize.actionsLastMinute(fg);
+            if (rate > Humanize.RATE_SOFT_LIMIT) {
+                out.put("rate_guard", "slowing actions in " + fg + " (" + rate
+                        + " actions in the last minute); input is being paced to look human");
+            }
             if (ax != null) {
                 ax.fillStatus(out);
             } else {

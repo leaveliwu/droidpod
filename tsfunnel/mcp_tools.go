@@ -2,7 +2,7 @@ package main
 
 // mcpInstructions is sent once at initialize; keep it within 150 words.
 const mcpInstructions = "DroidPod drives a real Android phone. " +
-	"Prefer display:\"background\" for screen work (phone_open_app/get_tree/click/type/scroll/wait/screenshot) so the main screen stays the user's; use main only when the task must be there. " +
+	"Prefer display:\"background\" for screen work so the main screen stays the user's; use main only when required. " +
 	"phone_global_action and phone_open_url are main-only. " +
 	"Inputs return outcome: `sent` delivered once; `not_sent` rejected before delivery—fix error_code/hint, then retry; `unknown` may have been delivered—check the screen or phone_status.last_actions, never blindly resend. " +
 	"Inputs return the settled tree (return_tree:false skips it); don't call phone_get_tree after them. " +
@@ -10,7 +10,8 @@ const mcpInstructions = "DroidPod drives a real Android phone. " +
 	"Use phone_wait/phone_scroll until_text instead of polling. " +
 	"Hold phone_wait_event open for capsule messages and display events; after acting on bg_user_message, ack via phone_ack_messages. " +
 	"phone_reply_notification replies without opening the app; operation_id makes retries idempotent. " +
-	"Locked phones cannot be unlocked; blocked_app (Sensitive App Guard) must not be bypassed."
+	"Input is humanized on-phone; do not add fixed delays. " +
+	"Locked phones unlock only via phone_global_action unlock if the user enabled auto-unlock; never bypass blocked_app."
 
 type toolSpec struct {
 	action   string
@@ -99,7 +100,7 @@ var mcpTools = []map[string]any{
 	},
 	{
 		"name":        "phone_click",
-		"description": "Click one target on one display, delivered exactly once; prefer display:\"background\" for agent work. Select by node_id (preferred, from the latest tree of that same display), text (text or description; an exact match wins), res_id, or x/y. Returns outcome plus the settled screen with window_changed and app_changed, which describe what the click led to and are not errors. When several distinct targets match, nothing is clicked: not_sent / ambiguous_selector with candidates[].node_id to choose from. An old or cross-display node_id fails with stale_node plus a fresh tree; a covered point fails with obscured; a locked main screen fails with device_locked (no tool can unlock it).",
+		"description": "Click one target on one display, delivered exactly once; prefer display:\"background\" for agent work. Select by node_id (preferred, from the latest tree of that same display), text (text or description; an exact match wins), res_id, or x/y. Returns outcome plus the settled screen with window_changed and app_changed, which describe what the click led to and are not errors. When several distinct targets match, nothing is clicked: not_sent / ambiguous_selector with candidates[].node_id to choose from. An old or cross-display node_id fails with stale_node plus a fresh tree; a covered point fails with obscured; a locked main screen fails with device_locked (try phone_global_action unlock if auto-unlock is enabled). Input is humanized on-phone (randomized tap point and press time, paced pauses); do not add your own fixed delays.",
 		"inputSchema": schema(nil, map[string]any{
 			"display":     displayProp,
 			"node_id":     prop("integer", "node_id from the latest tree of the same display."),
@@ -114,7 +115,7 @@ var mcpTools = []map[string]any{
 	},
 	{
 		"name":        "phone_type",
-		"description": "Set the text of the focused input field, or of node_id, on one display (any Unicode text); prefer display:\"background\" for agent work. Existing text is replaced and reported as value_before; append:true adds to it instead. Returns outcome, value and value_matches, plus the settled screen; password fields are typed into but never read back. submit:true then triggers the field's IME action (search/go/send/done), and text may be omitted to submit only. A multiline chat box has no IME action: you get submit_sent:false with submit_reason:\"no_ime_action\", so click the app's send button. With no field focused the result is not_sent / no_focused_field with candidates; node_id must come from the latest tree of the same display.",
+		"description": "Set the text of the focused input field, or of node_id, on one display (any Unicode text); prefer display:\"background\" for agent work. Existing text is replaced and reported as value_before; append:true adds to it instead. Returns outcome, value and value_matches, plus the settled screen; password fields are typed into but never read back. submit:true then triggers the field's IME action (search/go/send/done), and text may be omitted to submit only. A multiline chat box has no IME action: you get submit_sent:false with submit_reason:\"no_ime_action\", so click the app's send button. Text is entered progressively in small chunks with irregular delays (humanized) unless the user turned that off. With no field focused the result is not_sent / no_focused_field with candidates; node_id must come from the latest tree of the same display.",
 		"inputSchema": schema(nil, map[string]any{
 			"display":     displayProp,
 			"text":        prop("string", "Text to enter. Optional when submit is true."),
@@ -126,7 +127,7 @@ var mcpTools = []map[string]any{
 	},
 	{
 		"name":        "phone_scroll",
-		"description": "Scroll one display by direction (\"down\" reveals content further down), optionally inside the scrollable node_id; prefer display:\"background\" for agent work. With until_text it keeps scrolling until that text is visible (found:true, match.node_id), the list ends (reached_end) or max_scrolls / the 12s budget runs out (budget_exhausted); a spent budget does not prove the list ended, and text inside input fields does not count. Or swipe between screen coordinates with x1,y1,x2,y2. Returns outcome plus the settled screen; node_id must come from the latest tree of the same display.",
+		"description": "Scroll one display by direction (\"down\" reveals content further down), optionally inside the scrollable node_id; prefer display:\"background\" for agent work. With until_text it keeps scrolling until that text is visible (found:true, match.node_id), the list ends (reached_end) or max_scrolls / the 12s budget runs out (budget_exhausted); a spent budget does not prove the list ended, and text inside input fields does not count. Or swipe between screen coordinates with x1,y1,x2,y2. Swipes are curved and eased with randomized timing (humanized). Returns outcome plus the settled screen; node_id must come from the latest tree of the same display.",
 		"inputSchema": schema(nil, map[string]any{
 			"display":     displayProp,
 			"direction":   enumProp("Default down.", "down", "up", "left", "right"),
@@ -157,9 +158,9 @@ var mcpTools = []map[string]any{
 	},
 	{
 		"name":        "phone_global_action",
-		"description": "Main display only: system action back, home, recents, notifications (open the shade) or wake. Passing display:\"background\" returns not_sent / unsupported_display_action; there is no background equivalent, so do background work with the display-aware tools instead. wake reports honestly whether the screen came on and cannot unlock a locked phone (device_locked / wake_failed mean the user must act). Returns outcome plus the settled main screen; home is also the way to leave a protected (blocked_app) or DroidPod-own screen.",
+		"description": "Main display only: system action back, home, recents, notifications (open the shade), wake or unlock. Passing display:\"background\" returns not_sent / unsupported_display_action; there is no background equivalent, so do background work with the display-aware tools instead. wake turns the screen on without unlocking. unlock wakes and enters the lock PIN the user stored in DroidPod settings (auto-unlock, opt-in, default off): auto_unlock_off means the user has not enabled it and only they can unlock; unlock_failed means do not retry in a loop (3 failures wipe the PIN). Returns outcome plus the settled main screen; home is also the way to leave a protected (blocked_app) or DroidPod-own screen.",
 		"inputSchema": schema([]string{"action"}, map[string]any{
-			"action":      enumProp("back: system Back. home: go to the launcher. recents: open the recent-apps screen. notifications: open the notification shade. wake: turn the screen on (does not unlock).", "back", "home", "recents", "notifications", "wake"),
+			"action":      enumProp("back: system Back. home: go to the launcher. recents: open the recent-apps screen. notifications: open the notification shade. wake: turn the screen on (does not unlock). unlock: auto-unlock with the PIN stored in settings, if the user enabled it.", "back", "home", "recents", "notifications", "wake", "unlock"),
 			"return_tree": returnTreeProp,
 		}),
 	},
@@ -172,7 +173,7 @@ var mcpTools = []map[string]any{
 	},
 	{
 		"name":        "phone_open_app",
-		"description": "Launch an app by package or display name (e.g. \"com.android.chrome\" or \"Chrome\") and wait for it; launched tells whether it reached the foreground of the chosen display, and the settled screen is returned. Prefer display:\"background\": the app starts on the hidden virtual display (opened first if needed), the main screen is untouched, and the result carries display_id. On main it wakes the screen first, and a locked phone gives not_sent / device_locked (no tool can unlock it). Name resolution never guesses: several matches give ambiguous_app with candidates[].package to retry with, no match gives app_not_found with closest candidates[] when any exist (then check phone_list_apps), common aliases resolve (备忘录/notes to 笔记), and an app covered by Sensitive App Guard gives blocked_app on either display. If a MIUI permission prompt intercepts the launch, launched:false comes with permission_intercepted: the user must open the app once on the main screen and grant the permission, then retry. If the background display cannot be opened, the result is background_display_unavailable; ask the user to check Background screen in DroidPod settings instead of silently taking over the main screen.",
+		"description": "Launch an app by package or display name (e.g. \"com.android.chrome\" or \"Chrome\") and wait for it; launched tells whether it reached the foreground of the chosen display, and the settled screen is returned. Prefer display:\"background\": the app starts on the hidden virtual display (opened first if needed), the main screen is untouched, and the result carries display_id. On main it wakes the screen first, and a locked phone gives not_sent / device_locked (phone_global_action unlock works only if the user enabled auto-unlock). Name resolution never guesses: several matches give ambiguous_app with candidates[].package to retry with, no match gives app_not_found with closest candidates[] when any exist (then check phone_list_apps), common aliases resolve (备忘录/notes to 笔记), and an app covered by Sensitive App Guard gives blocked_app on either display. If a MIUI permission prompt intercepts the launch, launched:false comes with permission_intercepted: the user must open the app once on the main screen and grant the permission, then retry. If the background display cannot be opened, the result is background_display_unavailable; ask the user to check Background screen in DroidPod settings instead of silently taking over the main screen.",
 		"inputSchema": schema([]string{"app"}, map[string]any{
 			"display":     displayProp,
 			"app":         prop("string", "Package name (\"com.android.chrome\") or display name (\"Chrome\"); aliases such as 备忘录/notes resolve to the phone's label. Ambiguous or unknown names return candidates instead of guessing."),
@@ -181,7 +182,7 @@ var mcpTools = []map[string]any{
 	},
 	{
 		"name":        "phone_open_url",
-		"description": "Main display only: open an http(s) URL with the phone's default handler and return the resulting screen. Passing display:\"background\" returns not_sent / unsupported_display_action; to browse without disturbing the user, open the browser app with phone_open_app display:\"background\" and navigate there instead. App schemes (e.g. geo: or spotify:) need allow_deep_link:true; intent:, file: and content: URLs are always refused. A locked phone cannot be unlocked by this tool.",
+		"description": "Main display only: open an http(s) URL with the phone's default handler and return the resulting screen. Passing display:\"background\" returns not_sent / unsupported_display_action; to browse without disturbing the user, open the browser app with phone_open_app display:\"background\" and navigate there instead. App schemes (e.g. geo: or spotify:) need allow_deep_link:true; intent:, file: and content: URLs are always refused. A locked phone needs phone_global_action unlock first (only if the user enabled auto-unlock).",
 		"inputSchema": schema([]string{"url"}, map[string]any{
 			"url":             prop("string", "URL to open, with scheme (https://… by default; an app scheme only with allow_deep_link:true)."),
 			"allow_deep_link": prop("boolean", "Allow a non-http(s) app scheme."),
