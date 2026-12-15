@@ -91,11 +91,12 @@ var mcpTools = []map[string]any{
 	},
 	{
 		"name":        "phone_screenshot",
-		"description": "Visual fallback: a JPEG of one display, for when the tree is empty or not enough (canvas, WebView, images). Prefer display:\"background\" for agent work. Returns the image plus real screen and image dimensions (and display_id on the background display). To click a point seen in the image, pass its image pixel to phone_click on the same display with coord_space:\"screenshot\", while that screen is unchanged. A protected app's pixels are refused (blocked_app / blocked_notification); do not work around Sensitive App Guard.",
+		"description": "Visual fallback: an image of one display (standard MCP image content block, JPEG by default, ~720px wide, a few hundred KB), for when the tree is empty or not enough (canvas, WebView, images, and apps like WeChat that expose no accessibility nodes). Prefer display:\"background\" for agent work. Returns the image plus screen/image dimensions, display_id and foreground_package. No-node app path: screenshot to see the screen, phone_click x/y with coord_space:\"screenshot\" to tap what you see, click the input field first then phone_type (clipboard paste on the background display), and screenshot again to verify the recipient and text before tapping send. To click a point seen in the image, pass its image pixel to phone_click on the same display with coord_space:\"screenshot\", while that screen is unchanged. A protected app's pixels are refused (blocked_app / blocked_notification); do not work around Sensitive App Guard.",
 		"inputSchema": schema(nil, map[string]any{
 			"display":   displayProp,
-			"max_width": prop("integer", "Max width in pixels (default 540, max 1080)."),
-			"quality":   prop("integer", "JPEG quality 30-95 (default 75)."),
+			"max_width": prop("integer", "Max width in pixels (default 720, max 1080)."),
+			"quality":   prop("integer", "JPEG quality 30-95 (default 70)."),
+			"format":    enumProp("jpeg (default, small) or png (lossless, much larger).", "jpeg", "png"),
 		}),
 	},
 	{

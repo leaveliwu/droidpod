@@ -8,7 +8,7 @@ import (
 	"log"
 )
 
-const serverVersion = "0.7.1-fork.10"
+const serverVersion = "0.7.1-fork.11"
 
 func textResult(id any, text string, isError bool) map[string]any {
 	result := map[string]any{
@@ -197,27 +197,35 @@ func (a *App) handleRPC(ctx context.Context, msg map[string]any) map[string]any 
 				ImageWidth   int    `json:"image_width"`
 				ImageHeight  int    `json:"image_height"`
 				DisplayID    int    `json:"display_id"`
+				ByteSize     int    `json:"byte_size"`
+				Foreground   string `json:"foreground_package"`
 			}
 			if err := json.Unmarshal(res, &shot); err == nil && shot.Base64 != "" {
 				if shot.MimeType == "" {
 					shot.MimeType = "image/jpeg"
 				}
-				meta := compactJSON(map[string]any{
-					"screen_width":  shot.ScreenWidth,
-					"screen_height": shot.ScreenHeight,
-					"image_width":   shot.ImageWidth,
-					"image_height":  shot.ImageHeight,
-					"display_id":    shot.DisplayID,
-					"note":          "phone_click x/y are screen pixels; pass coord_space:\"screenshot\" to use image pixels.",
-				})
+				metaMap := map[string]any{
+					"screen_width":       shot.ScreenWidth,
+					"screen_height":      shot.ScreenHeight,
+					"image_width":        shot.ImageWidth,
+					"image_height":       shot.ImageHeight,
+					"display_id":         shot.DisplayID,
+					"mime_type":          shot.MimeType,
+					"byte_size":          shot.ByteSize,
+					"foreground_package": shot.Foreground,
+					"note":               "The image content block above is the screen. phone_click x/y are screen pixels; pass coord_space:\"screenshot\" to use image pixels.",
+				}
+				meta := compactJSON(metaMap)
 				return map[string]any{
 					"jsonrpc": "2.0",
 					"id":      id,
 					"result": map[string]any{
 						"content": []map[string]any{
-							{"type": "image", "data": shot.Base64, "mimeType": shot.MimeType},
+							{"type": "image", "data": shot.Base64, "mimeType": shot.MimeType,
+								"annotations": map[string]any{"audience": []string{"assistant"}, "priority": 1.0}},
 							{"type": "text", "text": string(meta)},
 						},
+						"structuredContent": metaMap,
 					},
 				}
 			}

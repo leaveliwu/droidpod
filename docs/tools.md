@@ -3,13 +3,15 @@
 # MCP tools
 
 15 tools. Results are compact text: a one-line JSON verdict, then (for anything that shows the screen) one
-line per node.
+line per node. `phone_screenshot` is the exception: it returns a standard MCP `image` content block
+(base64 JPEG by default) first, then a one-line JSON meta block; clients that only render text will
+see just the dimensions, so image-capable clients should read the image block.
 
 | Tool | What it does |
 | --- | --- |
 | `phone_status` | Screen / lock / keyboard state, `screen_size`, `foreground_package`, top windows, service health (`battery_optimization_ignored`, `post_notifications_granted`, `issues[]` when setup needs attention), `sensitive_app_active`, `screen_lease`, `background_display`, `last_actions` (the 5 most recent inputs with their outcome), and unread `user_messages` from the floating capsule |
 | `phone_get_tree` | One display's current screen as a compact tree (`format: "json"` for one object per node). `only_interactive`, `max_nodes`, `display` |
-| `phone_screenshot` | Visual fallback for canvases, WebViews and images: a JPEG plus the real screen dimensions. Android 11+. `display` |
+| `phone_screenshot` | Visual fallback for canvases, WebViews, images and no-node apps: a standard MCP image content block (JPEG ~720px wide by default, a few hundred KB; `max_width`/`quality`/`format:"png"` adjustable) plus dimensions, `display_id`, `foreground_package` as text and `structuredContent`. Android 11+. `display` |
 | `phone_wait` | Wait up to 10 s for `text`, `text_gone` (optional `exact: true`) and/or `package` on one display, then return the screen. Use instead of polling. `display` |
 | `phone_click` | Click by `node_id`, `text`, `res_id`, or `x`/`y` (`coord_space: "screenshot"` for image pixels); `long_click`, `display`. Never delivered twice |
 | `phone_type` | Set the text of the focused field or of `node_id` (any Unicode); `append`, `submit` (the field's IME action), `display` |
@@ -170,6 +172,16 @@ wiped after three failed unlocks or when the switch is turned off.
 keypad / fills the password field. `auto_unlock_off` means only the user can
 unlock; `unlock_failed` must not be retried in a loop. Treat it as a
 spare-phone feature: a lost phone with auto-unlock on has effectively no lock.
+
+## No-node apps (WeChat and friends)
+
+Some apps expose no accessibility nodes at all (WeChat's main window is one full-screen
+container). That is the app, not a broken channel: use the visual path end to end —
+`phone_screenshot` to see the screen, `phone_click` with `coord_space:"screenshot"` to tap
+what you see, click the input field first and `phone_type` (clipboard paste on the background
+display), then screenshot again to verify the recipient and the typed text before tapping send.
+Never tap coordinates blind from memory, and never fall back to the main screen because the
+tree is empty.
 
 ## Text input without an IME (background display)
 

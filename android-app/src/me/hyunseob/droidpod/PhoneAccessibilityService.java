@@ -1558,10 +1558,14 @@ public class PhoneAccessibilityService extends AccessibilityService {
     });
 
     public JSONObject takeScreenshotBase64(int maxWidth, int quality) throws Exception {
-        return takeScreenshotBase64(maxWidth, quality, Display.DEFAULT_DISPLAY);
+        return takeScreenshotBase64(maxWidth, quality, Display.DEFAULT_DISPLAY, "jpeg");
     }
 
     public JSONObject takeScreenshotBase64(int maxWidth, int quality, int displayId) throws Exception {
+        return takeScreenshotBase64(maxWidth, quality, displayId, "jpeg");
+    }
+
+    public JSONObject takeScreenshotBase64(int maxWidth, int quality, int displayId, String format) throws Exception {
         if (Build.VERSION.SDK_INT < 30) {
             throw BridgeException.failed("unsupported", "takeScreenshot requires Android 11+ (API 30)");
         }
@@ -1605,13 +1609,18 @@ public class PhoneAccessibilityService extends AccessibilityService {
                         }
                         int imgW = finalBmp.getWidth();
                         int imgH = finalBmp.getHeight();
+                        boolean png = "png".equalsIgnoreCase(format);
                         ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                        finalBmp.compress(Bitmap.CompressFormat.JPEG, jpegQuality, baos);
+                        finalBmp.compress(png ? Bitmap.CompressFormat.PNG
+                                : Bitmap.CompressFormat.JPEG, jpegQuality, baos);
                         finalBmp.recycle();
 
-                        String b64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+                        byte[] bytes = baos.toByteArray();
+                        String b64 = Base64.encodeToString(bytes, Base64.NO_WRAP);
                         JSONObject obj = new JSONObject();
-                        obj.put("mime_type", "image/jpeg");
+                        obj.put("mime_type", png ? "image/png" : "image/jpeg");
+                        obj.put("byte_size", bytes.length);
+                        obj.put("foreground_package", foregroundPackage(displayId));
                         obj.put("base64", b64);
                         obj.put("screen_width", origW);
                         obj.put("screen_height", origH);

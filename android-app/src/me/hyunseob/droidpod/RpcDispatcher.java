@@ -507,7 +507,8 @@ final class RpcDispatcher {
         }
         if ("screenshot".equals(action)) {
             ax.guardPixels(displayId);
-            return ax.takeScreenshotBase64(p.optInt("max_width", 540), p.optInt("quality", 75), displayId);
+            return ax.takeScreenshotBase64(p.optInt("max_width", 720), p.optInt("quality", 70), displayId,
+                    p.optString("format", "jpeg"));
         }
         if ("wait".equals(action)) {
             return ax.waitFor(p, deadline);

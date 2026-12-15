@@ -519,7 +519,8 @@ func TestScreenshotKeepsImageAndCompactMeta(t *testing.T) {
 	app := newBridgeApp(t, func(req bridgeRequest) any {
 		return map[string]any{
 			"mime_type": "image/jpeg", "base64": "QUJD",
-			"screen_width": 1080, "screen_height": 2400, "image_width": 540, "image_height": 1200,
+			"screen_width": 1080, "screen_height": 2400, "image_width": 720, "image_height": 1600,
+			"byte_size": 123456, "foreground_package": "com.tencent.mm",
 		}
 	})
 	resp := app.handleRPC(context.Background(), map[string]any{
@@ -533,6 +534,13 @@ func TestScreenshotKeepsImageAndCompactMeta(t *testing.T) {
 	meta, _ := content[1]["text"].(string)
 	if strings.Contains(meta, "\n") || decode(t, meta)["screen_width"] != float64(1080) {
 		t.Errorf("meta should be compact JSON with the screen size: %q", meta)
+	}
+	if content[0]["mimeType"] != "image/jpeg" {
+		t.Errorf("image block mimeType = %v", content[0]["mimeType"])
+	}
+	sc, _ := resp["result"].(map[string]any)["structuredContent"].(map[string]any)
+	if sc["foreground_package"] != "com.tencent.mm" || sc["byte_size"] != 123456 {
+		t.Errorf("structuredContent = %v", sc)
 	}
 }
 
@@ -608,7 +616,7 @@ func TestServerVersion(t *testing.T) {
 	app := newApp(t.TempDir(), "http://127.0.0.1:1/rpc", "secret")
 	resp := app.handleRPC(context.Background(), map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize"})
 	info := resp["result"].(map[string]any)["serverInfo"].(map[string]any)
-	if info["name"] != "droidpod" || info["version"] != "0.7.1-fork.10" {
-		t.Errorf("serverInfo = %v, want droidpod 0.7.1-fork.10", info)
+	if info["name"] != "droidpod" || info["version"] != "0.7.1-fork.11" {
+		t.Errorf("serverInfo = %v, want droidpod 0.7.1-fork.11", info)
 	}
 }
