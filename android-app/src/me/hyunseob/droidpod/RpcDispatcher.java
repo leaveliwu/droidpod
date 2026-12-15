@@ -328,6 +328,7 @@ final class RpcDispatcher {
             wadbDiag.put("secure_settings_granted", WadbWatchdog.secureSettingsGranted(ctx));
             wadbDiag.put("adb_wifi_enabled", WadbWatchdog.wirelessDebuggingSetting(ctx));
             wadbDiag.put("last_watchdog_event", WadbWatchdog.diagSummary(ctx));
+            wadbDiag.put("watchdog_history", WadbWatchdog.diagHistory(ctx));
             out.put("wadb_recovery", wadbDiag);
             String fg = ax != null ? ax.foregroundPackage() : PhoneAccessibilityService.lastPackage;
             int rate = Humanize.actionsLastMinute(fg);

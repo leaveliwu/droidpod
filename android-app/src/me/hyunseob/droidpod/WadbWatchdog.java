@@ -48,13 +48,30 @@ final class WadbWatchdog {
     static final String KEY_DIAG = "wadb_diag";
     static final String KEY_DIAG_AT = "wadb_diag_at";
     static final String KEY_WAS_CONNECTED = "wadb_was_connected";
+    static final String KEY_DIAG_HISTORY = "wadb_diag_history";
 
     static void diag(Context app, String what) {
         lastEvent = what;
-        app.getSharedPreferences(Prefs.PREFS, Context.MODE_PRIVATE).edit()
-                .putString(KEY_DIAG, what)
-                .putLong(KEY_DIAG_AT, System.currentTimeMillis()).apply();
+        SharedPreferences sp = app.getSharedPreferences(Prefs.PREFS, Context.MODE_PRIVATE);
+        String stamp = new java.text.SimpleDateFormat("MM-dd HH:mm:ss",
+                java.util.Locale.CHINA).format(new java.util.Date());
+        String history = sp.getString(KEY_DIAG_HISTORY, "");
+        history = (history.isEmpty() ? "" : history + "\n") + stamp + " " + what;
+        String[] lines = history.split("\n");
+        if (lines.length > 20) {
+            history = String.join("\n",
+                    java.util.Arrays.copyOfRange(lines, lines.length - 20, lines.length));
+        }
+        sp.edit().putString(KEY_DIAG, what)
+                .putLong(KEY_DIAG_AT, System.currentTimeMillis())
+                .putString(KEY_DIAG_HISTORY, history).apply();
         Log.i(TAG, "diag: " + what);
+    }
+
+    /** Last watchdog actions with times, oldest first, one per line. */
+    static String diagHistory(Context app) {
+        return app.getSharedPreferences(Prefs.PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_DIAG_HISTORY, "");
     }
 
     static String diagSummary(Context app) {
@@ -110,6 +127,7 @@ final class WadbWatchdog {
         long reenableAt = -1;
         boolean notifiedManual = false;
         boolean grantTriedThisEpisode = false;
+        int reenableAttempts = 0;
         long lastGrantTryAt = 0;
         boolean firstPoll = true;
         while (true) {
@@ -148,6 +166,7 @@ final class WadbWatchdog {
                 reenableAt = -1;
                 notifiedManual = false;
                 grantTriedThisEpisode = false;
+                reenableAttempts = 0;
                 cancelNotification(app);
                 continue;
             }
@@ -175,6 +194,7 @@ final class WadbWatchdog {
             } else if (!connected && wasConnected) {
                 dropAt = now;
                 reenableAt = -1;
+                reenableAttempts = 0;
                 notifiedManual = false;
                 Log.w(TAG, "wireless debugging connection lost, status=" + status);
                 diag(app, "检测到无线调试掉线（shell=" + status + "，权限="
@@ -190,12 +210,23 @@ final class WadbWatchdog {
                     on, paired, connected, granted, secureSettingsOptOut(app),
                     dropAt < 0 ? -1 : now - dropAt,
                     reenableAt < 0 ? -1 : now - reenableAt,
-                    notifiedManual);
+                    notifiedManual, reenableAttempts);
+            if (connected && dropAt >= 0
+                    && action != WadbRecovery.Action.NOTIFY_RECOVERED) {
+                // Short flap healed itself: end the episode silently,
+                // no notification, no dialog (fork.5 anti-popup).
+                diag(app, "无线调试短暂闪断后自行恢复（"
+                        + ((now - dropAt) / 1000) + " 秒），未弹窗未通知。");
+                dropAt = -1;
+                reenableAt = -1;
+                reenableAttempts = 0;
+                notifiedManual = false;
+            }
             switch (action) {
                 case GRANT:
                     // Retry with spacing: one failed pm grant must not
                     // disable auto-recovery for the life of the process.
-                    if (now - lastGrantTryAt >= 60_000) {
+                    if (now - lastGrantTryAt >= 10 * 60_000) {
                         lastGrantTryAt = now;
                         grantTriedThisEpisode = true;
                         requestGrant(app, true);
@@ -203,8 +234,15 @@ final class WadbWatchdog {
                     break;
                 case REENABLE:
                     reenableAt = now;
-                    if (reenableWirelessDebugging(app)) {
-                        diag(app, "已写入 adb_wifi_enabled=1 并读回确认，等待端口恢复…");
+                    reenableAttempts++;
+                    // Plain write first; the 0->1 cycle (which forces a
+                    // system dialog) only on the 3rd attempt, when the
+                    // port has been missing for ~20 minutes.
+                    if (reenableWirelessDebugging(app, reenableAttempts >= 3)) {
+                        diag(app, "第 " + reenableAttempts + " 次写入 adb_wifi_enabled=1"
+                                + (reenableAttempts >= 3 ? "（含 0→1 循环）" : "")
+                                + " 并读回确认，等待端口恢复；失败将退避重试、最多 "
+                                + WadbRecovery.MAX_REENABLE_ATTEMPTS + " 次后静默等待。");
                     } else {
                         diag(app, "自动重开失败：写入 adb_wifi_enabled 被拒或读回不是 1"
                                 + "（权限=" + (secureSettingsGranted(app) ? "已授予" : "未授予")
@@ -230,6 +268,7 @@ final class WadbWatchdog {
                 case NOTIFY_RECOVERED:
                     dropAt = -1;
                     reenableAt = -1;
+                    reenableAttempts = 0;
                     notifiedManual = false;
                     grantTriedThisEpisode = false;
                     diag(app, "无线调试已恢复连接，后台屏幕自动重开中。");
@@ -278,9 +317,9 @@ final class WadbWatchdog {
      * write is refused (no permission, or MIUI intercepting it) so the
      * caller can tell the person instead of pretending recovery.
      */
-    static boolean reenableWirelessDebugging(Context app) {
+    static boolean reenableWirelessDebugging(Context app, boolean cycle) {
         try {
-            if (wirelessDebuggingSetting(app) == 1) {
+            if (cycle && wirelessDebuggingSetting(app) == 1) {
                 // Setting says on but no port: cycle it so the system
                 // observer re-triggers adbd wifi instead of no-op.
                 Settings.Global.putInt(app.getContentResolver(), "adb_wifi_enabled", 0);
