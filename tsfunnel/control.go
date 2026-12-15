@@ -229,6 +229,9 @@ func (a *App) controlHandler() http.Handler {
 			_ = a.wadb.SetOn(false)
 			a.wadb.Close()
 		}
+		// Revoke All cuts every shell path: destroy the Shizuku
+		// UserService too, not just the wireless-debugging connection.
+		a.stopShizukuService(r.Context())
 		log.Printf("[Control] revoke_all: %d clients, %d tokens", clients, tokens)
 		if err != nil {
 			log.Printf("[Control] revoke_all could not persist state: %v", err)
@@ -329,15 +332,15 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Op      string `json:"op"`
-		Port    int    `json:"port"`
-		Code    string `json:"code"`
-		JarPath string `json:"jar_path"`
-		Width   int    `json:"width"`
-		Height  int    `json:"height"`
-		DPI     int    `json:"dpi"`
-		Package string `json:"package"`
-		KeepActive *bool `json:"keep_active"`
+		Op         string `json:"op"`
+		Port       int    `json:"port"`
+		Code       string `json:"code"`
+		JarPath    string `json:"jar_path"`
+		Width      int    `json:"width"`
+		Height     int    `json:"height"`
+		DPI        int    `json:"dpi"`
+		Package    string `json:"package"`
+		KeepActive *bool  `json:"keep_active"`
 		// bg_paste_text: text for the focused editor on the bg display.
 		Text   string `json:"text"`
 		Append bool   `json:"append"`
@@ -346,7 +349,7 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 		SinceSeq int64 `json:"since_seq"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&body); err != nil {
-		writeControlJSON(w, http.StatusBadRequest, a.wadbResponse(errors.New("invalid_json"), nil))
+		writeControlJSON(w, http.StatusBadRequest, a.wadbResponse(r.Context(), errors.New("invalid_json"), nil, false))
 		return
 	}
 	var err error
@@ -360,6 +363,7 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 	case "off":
 		a.bg.stop()
 		err = a.wadb.SetOn(false)
+		a.stopShizukuService(r.Context())
 	case "port":
 		err = a.wadb.SetPort(body.Port)
 	case "pair":
@@ -373,10 +377,12 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 	case "forget":
 		a.bg.stop()
 		err = a.wadb.Forget()
+		a.stopShizukuService(r.Context())
 	case "bg_start":
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		keepActive := body.KeepActive == nil || *body.KeepActive
-		_, err = a.bg.start(ctx, a.wadb, body.JarPath, body.Width, body.Height, body.DPI, body.Package, keepActive)
+		// Shizuku when ready, else wireless debugging.
+		_, err = a.bg.start(ctx, a.selectShellBackend(ctx), body.JarPath, body.Width, body.Height, body.DPI, body.Package, keepActive)
 		cancel()
 	case "bg_stop":
 		a.bg.stop()
@@ -409,14 +415,18 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 	case "shell_id":
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 		var out string
-		out, err = a.wadb.Shell(ctx, "id")
+		if backend := a.selectShellBackend(ctx); backend != nil {
+			out, err = backend.Shell(ctx, "id")
+		} else {
+			err = errors.New("background screen is off")
+		}
 		cancel()
 		if err == nil {
 			out = strings.TrimRight(out, "\r\n")
 			shellID = &out
 		}
 	default:
-		writeControlJSON(w, http.StatusBadRequest, a.wadbResponse(errors.New("unknown_op"), nil))
+		writeControlJSON(w, http.StatusBadRequest, a.wadbResponse(r.Context(), errors.New("unknown_op"), nil, false))
 		return
 	}
 	st := a.wadb.State()
@@ -425,7 +435,7 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 	if body.Op != "bg_video" {
 		log.Printf("[Control] wadb op=%s ok=%v status=%s", body.Op, err == nil, st.Status)
 	}
-	resp := a.wadbResponse(err, shellID)
+	resp := a.wadbResponse(r.Context(), err, shellID, body.Op != "bg_video")
 	if video != nil {
 		resp["video"] = video
 	}
@@ -436,15 +446,24 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 }
 
 // wadbResponse is the /control/wadb answer: the state after the op, plus
-// the error when the op failed and the shell output for shell_id.
-func (a *App) wadbResponse(err error, shellID *string) map[string]any {
+// the error when the op failed and the shell output for shell_id. It
+// also carries the shell backend selection (Shizuku preferred, wireless
+// debugging fallback) and the Shizuku setup state for the settings
+// card. refreshShizuku re-queries the app (briefly cached); the video
+// poll passes false so preview frames never wait on it.
+func (a *App) wadbResponse(ctx context.Context, err error, shellID *string, refreshShizuku bool) map[string]any {
 	st := a.wadb.State()
+	if refreshShizuku {
+		_, _ = a.queryShizuku(ctx)
+	}
 	resp := map[string]any{
-		"ok":     err == nil,
-		"on":     st.On,
-		"paired": st.Paired,
-		"port":   st.Port,
-		"status": string(st.Status),
+		"ok":            err == nil,
+		"on":            st.On,
+		"paired":        st.Paired,
+		"port":          st.Port,
+		"status":        string(st.Status),
+		"shell_backend": a.shellBackendName(),
+		"shizuku":       a.cachedShizuku(),
 	}
 	if err != nil {
 		resp["error"] = err.Error()
@@ -505,21 +524,26 @@ const secureSettingsPermission = "android.permission.WRITE_SECURE_SETTINGS"
 const appPackage = "me.hyunseob.droidpod"
 
 // setSecureSettingsGrant grants or revokes WRITE_SECURE_SETTINGS for
-// this app through the wadb shell connection, then verifies the result
-// from dumpsys instead of trusting pm's silence.
+// this app through the selected shell backend (Shizuku when ready, else
+// wireless debugging), then verifies the result from dumpsys instead
+// of trusting pm's silence.
 func (a *App) setSecureSettingsGrant(ctx context.Context, grant bool) error {
 	verb := "revoke"
 	if grant {
 		verb = "grant"
 	}
-	out, err := a.wadb.Shell(ctx, "pm "+verb+" "+appPackage+" "+secureSettingsPermission)
+	backend := a.selectShellBackend(ctx)
+	if backend == nil {
+		return errors.New("background screen is off")
+	}
+	out, err := backend.Shell(ctx, "pm "+verb+" "+appPackage+" "+secureSettingsPermission)
 	if err != nil {
 		return err
 	}
 	if strings.Contains(out, "Exception") || strings.Contains(out, "Error") {
 		return errors.New("pm " + verb + " failed: " + strings.TrimSpace(out))
 	}
-	dump, err := a.wadb.Shell(ctx, "dumpsys package "+appPackage+" | grep -i WRITE_SECURE_SETTINGS")
+	dump, err := backend.Shell(ctx, "dumpsys package "+appPackage+" | grep -i WRITE_SECURE_SETTINGS")
 	if err != nil {
 		return err
 	}

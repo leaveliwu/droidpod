@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="me.hyunseob.droidpod"
-    android:versionCode="13"
-    android:versionName="0.7.1-fork.6">
+    android:versionCode="14"
+    android:versionName="0.7.1-fork.7">
 
     <uses-sdk android:minSdkVersion="28" android:targetSdkVersion="36" />
 
@@ -29,6 +29,12 @@
     <!-- Stage 5 floating bubble over the main screen; user-granted in
          system settings, guided from the permissions card. -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- Shizuku (fork.7): preferred shell backend. These two entries are
+         what the provider AAR's manifest would merge in a Gradle build;
+         this build has no manifest merger, so they are spelled out here.
+         API_V23 is Shizuku's own permission, granted by the Shizuku app
+         after the person authorizes DroidPod there. -->
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
     <!-- No backups: the app's data is credentials (node key, token hashes,
          pairing code, webhook secret). allowBackup covers Android 11 and
@@ -43,6 +49,23 @@
         android:extractNativeLibs="true"
         android:usesCleartextTraffic="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
+
+        <meta-data
+            android:name="moe.shizuku.client.V3_SUPPORT"
+            android:value="true" />
+
+        <!-- Shizuku hands its Binder to the app through this provider.
+             Attributes per the official Shizuku-API README; the
+             INTERACT_ACROSS_USERS_FULL permission keeps normal apps from
+             reaching it. Authority is ${applicationId}.shizuku spelled
+             out, because aapt2 does no manifest placeholder expansion. -->
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="me.hyunseob.droidpod.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
 
         <activity
             android:name=".MainActivity"

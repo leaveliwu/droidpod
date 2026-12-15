@@ -38,6 +38,7 @@ javac -encoding UTF-8 -Xlint:-options -d "$OUT" \
   "$PKG/OperationLog.java" \
   "$PKG/SafeUrls.java" \
   "$PKG/SetupExtras.java" \
+  "$PKG/ShizukuState.java" \
   "$PKG/StatusIssues.java" \
   "$PKG/TsEvents.java" \
   "$PKG/WadbRecovery.java" \

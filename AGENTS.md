@@ -3,7 +3,7 @@
 ## Overview
 - **This fork** adds a hidden background virtual display (Pinky wadb + scrcpy route), a Mika-style floating capsule, long-connection agent events (`phone_wait_event`) and a back-to-conversation agent picker. See PINKY-PLAN.md for design, stage status and on-device verification.
 - **Goal:** Android phone as a 100% standalone Remote MCP server (`me.hyunseob.droidpod`) with embedded Tailscale `tsnet` (Public Funnel or Tailnet-only) + OAuth 2.0 (PKCE S256/DCR) + Accessibility tree + Notification/RemoteInput bridge + outbound notification webhook.
-- **No PC / No Cloud Relay / No Root / No Shizuku:** Everything runs inside one Android APK (`android-app/` + `tsfunnel/`).
+- **No PC / No Cloud Relay / No Root:** Everything runs inside one Android APK (`android-app/` + `tsfunnel/`). Since fork.7 the background display's shell backend prefers Shizuku when the user installed/activated/authorized it (UserService as shell; wireless debugging can then stay off), and falls back to the wireless-debugging (wadb) route whenever Shizuku is not ready. Shizuku is optional, never required; the Background screen switch and pause/Revoke All gate both backends.
 
 ## Key Android 17 / `tsnet` Implementation Notes (Already Verified on POCO X3 Pro, API 37)
 1. **Android `netlink_route_socket` SELinux denial:** Always build `tsfunnel` with `CGO_ENABLED=0 GOOS=android GOARCH=arm64` and keep `netmon.RegisterInterfaceGetter(...)` in `tsfunnel/main.go`.

@@ -3,29 +3,27 @@ package main
 import (
 	"testing"
 	"time"
-
-	"github.com/HyunSeob/droidpod/tsfunnel/wadb"
 )
 
 func TestDecideRecovery(t *testing.T) {
+	// shellReady is the selected backend's readiness: Shizuku ready, or
+	// wireless debugging connected/ready. Neither ready (Shizuku
+	// inactive after reboot, wireless debugging off) waits quietly.
 	cases := []struct {
 		want, running bool
-		shell         wadb.Status
+		shellReady    bool
 		due           bool
 		wantAction    recoveryAction
 	}{
-		{false, false, wadb.StatusConnected, true, recoveryIdle},
-		{true, true, wadb.StatusConnected, true, recoveryIdle},
-		{true, false, wadb.StatusConnected, true, recoveryReopen},
-		{true, false, wadb.StatusReady, true, recoveryReopen},
-		{true, false, wadb.StatusConnected, false, recoveryWaitShell},
-		{true, false, wadb.StatusNoPort, true, recoveryWaitShell},
-		{true, false, wadb.StatusOff, true, recoveryWaitShell},
-		{true, false, wadb.StatusRefused, true, recoveryWaitShell},
-		{true, false, wadb.StatusFailed, true, recoveryWaitShell},
+		{false, false, true, true, recoveryIdle},
+		{true, true, true, true, recoveryIdle},
+		{true, false, true, true, recoveryReopen},
+		{true, false, true, false, recoveryWaitShell},
+		{true, false, false, true, recoveryWaitShell},
+		{false, false, false, true, recoveryIdle},
 	}
 	for i, c := range cases {
-		if got := decideRecovery(c.want, c.running, c.shell, c.due); got != c.wantAction {
+		if got := decideRecovery(c.want, c.running, c.shellReady, c.due); got != c.wantAction {
 			t.Errorf("case %d: got %d want %d", i, got, c.wantAction)
 		}
 	}

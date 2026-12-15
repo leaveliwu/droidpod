@@ -76,7 +76,12 @@ final class RpcDispatcher {
         // tsfunnel already refuses everything while paused; this holds even if
         // the two ever disagree. Only the consent page's code lookup passes,
         // and tsfunnel does not approve anything while paused either.
-        if (Prefs.isPaused(ctx) && !"pairing_code".equals(action)) {
+        // shizuku_status is read-only state and shizuku_stop only tears
+        // shell down; both stay available while paused so the settings
+        // card and Revoke All keep working. Running shell commands,
+        // streams and copies are refused while paused, like every input.
+        if (Prefs.isPaused(ctx) && !"pairing_code".equals(action)
+                && !"shizuku_status".equals(action) && !"shizuku_stop".equals(action)) {
             return BridgeException.guarded("paused", "DroidPod is paused on the phone.").toJson(true);
         }
         // The control indicator and cursor live on the main display;
@@ -409,6 +414,52 @@ final class RpcDispatcher {
         // only from the settings screen button.
         if ("vd_spike".equals(action)) {
             return VirtualDisplaySpike.run(ctx);
+        }
+
+        // Shizuku shell backend (fork.7), internal: tsfunnel's shell
+        // backend selection calls these; they are not MCP tools. When
+        // Shizuku is not ready they fail with shizuku_<state> so tsfunnel
+        // falls back to wireless debugging.
+        if ("shizuku_status".equals(action)) {
+            return ShizukuShell.statusJson(ctx);
+        }
+        if ("shizuku_shell".equals(action)) {
+            String cmd = p.optString("cmd", "");
+            if (cmd.isEmpty()) {
+                throw BridgeException.notSent("invalid_args", "cmd is required.");
+            }
+            ShizukuShell.RunResult r = ShizukuShell.run(ctx, cmd);
+            return new JSONObject().put("exit", r.exit).put("output", r.output);
+        }
+        if ("shizuku_stream".equals(action)) {
+            String kind = p.optString("kind", "");
+            String arg = p.optString("arg", "");
+            if (arg.isEmpty()) {
+                throw BridgeException.notSent("invalid_args", "arg is required.");
+            }
+            int port;
+            if ("exec".equals(kind)) {
+                port = ShizukuShell.openExec(ctx, arg);
+            } else if ("abstract".equals(kind)) {
+                port = ShizukuShell.openAbstract(ctx, arg);
+            } else {
+                throw BridgeException.notSent("invalid_args",
+                        "kind must be \"exec\" or \"abstract\".");
+            }
+            return new JSONObject().put("port", port);
+        }
+        if ("shizuku_copy".equals(action)) {
+            String src = p.optString("src", "");
+            String dst = p.optString("dst", "");
+            if (src.isEmpty() || dst.isEmpty()) {
+                throw BridgeException.notSent("invalid_args", "src and dst are required.");
+            }
+            long bytes = ShizukuShell.copy(ctx, src, dst);
+            return new JSONObject().put("bytes", bytes);
+        }
+        if ("shizuku_stop".equals(action)) {
+            ShizukuShell.stopService(ctx);
+            return new JSONObject().put("stopped", true);
         }
 
         if ("open_url".equals(action)) {

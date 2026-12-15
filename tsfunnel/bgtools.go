@@ -80,7 +80,9 @@ func (a *App) prepareDisplay(name string, args map[string]any) (bool, *phoneErro
 func (a *App) ensureBackground(ctx context.Context, args map[string]any, pkg string) (bgStatus, *phoneError) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
-	st, err := a.bg.ensure(ctx, a.wadb, pkg)
+	// Fresh selection per operation: Shizuku when ready, else wireless
+	// debugging (shellbackend.go).
+	st, err := a.bg.ensure(ctx, a.selectShellBackend(ctx), pkg)
 	if err != nil {
 		return st, &phoneError{outcomeNotSent, "background_display_unavailable", err.Error()}
 	}
@@ -196,6 +198,11 @@ func (a *App) injectBackgroundDisplay(raw json.RawMessage) json.RawMessage {
 		bg["paired"] = ws.Paired
 		bg["shell_status"] = string(ws.Status)
 	}
+	// Which shell backend serves (or would serve) the display, and the
+	// Shizuku setup state behind it. From the cached query the watchdog
+	// poll keeps fresh; "unknown" until the first poll.
+	bg["shell_backend"] = a.shellBackendName()
+	bg["shizuku_state"] = a.cachedShizuku().State
 	m["background_display"] = bg
 	out, err := json.Marshal(m)
 	if err != nil {

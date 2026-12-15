@@ -25,13 +25,18 @@ screen so the agent can work without taking over the phone in your hand:
 
 - **Background virtual display.** Screen tools accept `display:"background"` and run
   the app on a hidden virtual display; the main screen stays yours. Setup follows
-  [Pinky](https://github.com/DIYgod/pinky)'s route: the app pairs with the phone's own
-  Wireless debugging once, gets shell privileges, and starts a scrcpy server that
-  creates the display. This deliberately departs from upstream's "no computer, no
-  extra setup" goal — Wireless debugging must be enabled and paired once, and Android
-  turns it off on reboot/Wi-Fi change, so the app re-enables it itself after a
-  one-time `WRITE_SECURE_SETTINGS` grant (the approach Mika uses; revocable in
-  settings) and recovers the display and app after a drop.
+  [Pinky](https://github.com/DIYgod/pinky)'s route: shell privileges start a scrcpy
+  server that creates the display. Since fork.7 the shell backend prefers
+  [Shizuku](https://shizuku.rikka.app/): install Shizuku, activate it once through
+  Wireless debugging, authorize DroidPod, and after that Wireless debugging can stay
+  off — no adb connection to keep alive, no system dialog when it drops, and the
+  watchdog never re-enables it behind your back. A reboot needs one Shizuku
+  re-activation. When Shizuku is not ready the app falls back to pairing with the
+  phone's own Wireless debugging (the original route): Android turns that off on
+  reboot/Wi-Fi change, so the app re-enables it itself after a one-time
+  `WRITE_SECURE_SETTINGS` grant (the approach Mika uses; revocable in settings) and
+  recovers the display and app after a drop. This deliberately departs from
+  upstream's "no computer, no extra setup" goal.
 - **Floating capsule.** A small edge-tucked ball on the main screen shows background
   work; expanding it shows the live background preview, recent agent steps, a message
   box to the agent, and a back-to-conversation picker (presets for Muse, 小豆, Cue,
@@ -60,9 +65,12 @@ uninstall/reinstall and re-pairing, so keep `android-app/debug.keystore` backed 
 (it is git-ignored and never committed).
 
 To enable the background screen: finish the normal pairing below, then in DroidPod
-settings open the Background screen card, turn it on, follow the deep links to enable
-Developer options → Wireless debugging, enter the pairing code, and run the
-self-check once. After that, agents can open apps with `display:"background"`.
+settings open the Background screen card and turn it on. Preferred path: install
+Shizuku, enable Developer options → Wireless debugging, activate Shizuku with it
+once, tap "请求 Shizuku 授权" in the card and allow DroidPod, run the self-check,
+then turn Wireless debugging back off. Fallback path: follow the deep links to
+Wireless debugging, enter the pairing code, and run the self-check once. After
+that, agents can open apps with `display:"background"`.
 
 ## 三步上手（普通用户）
 
@@ -70,7 +78,10 @@ self-check once. After that, agents can open apps with `display:"background"`.
    这是 fork 的签名，和上游原版不同；装过原版的先卸载原版再装（配对会丢，需重新配对）。
 2. **开权限、配对**：打开 DroidPod，按「权限清单」逐项点按钮直达系统开关开好
    （无障碍、通知读取、电池优化豁免、悬浮窗、通知权限）；再到「后台屏幕」卡
-   打开开关，按引导开开发者选项 → 无线调试，输入配对码配对一次，跑一次自检。
+   打开开关。推荐走 Shizuku：装 Shizuku，开开发者选项 → 无线调试，在 Shizuku 里
+   用无线调试激活一次，点卡里「请求 Shizuku 授权」允许 DroidPod，跑一次自检，
+   之后关掉无线调试也不弹窗（重启后重新激活一次即可）。没装 Shizuku 就按引导
+   输入无线调试配对码配对一次，跑一次自检，自动回退这条通道。
    首页出现 MCP URL 和 6 位配对码即就绪。
 3. **复制提示词贴给 agent**：点首页「复制给 agent 的提示词」，贴给 Muse、
    小豆、Cue、Today AI 等个人 agent。提示词里带本机 MCP 地址和全部使用约定，

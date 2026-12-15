@@ -1,20 +1,23 @@
 package main
 
-// Stage 4 hardening: background-display self-recovery. When wireless
-// debugging drops, the scrcpy session dies with it; the desired state
-// (bgDisplay.want/wantPkg) survives, and this supervisor reopens the
-// display with the same app once shell is reachable again. The Java
-// side re-enables wireless debugging itself (WRITE_SECURE_SETTINGS,
-// Mika's approach) and notifies the person only when that fails; this
-// loop is the Go half: reconnect, reopen, restore, with backoff so a
-// flapping connection is not hammered.
+// Stage 4 hardening: background-display self-recovery. When shell
+// drops (wireless debugging turned off, or Shizuku stopped), the scrcpy
+// session dies with it; the desired state (bgDisplay.want/wantPkg)
+// survives, and this supervisor reopens the display with the same app
+// once a shell backend is ready again. Backend selection prefers
+// Shizuku and falls back to wireless debugging (shellbackend.go); when
+// neither is ready the loop only waits — it never retries a start
+// against a dead backend, and the Java watchdog does not pop the
+// wireless-debugging dialog for a Shizuku user. The Java side
+// re-enables wireless debugging itself (WRITE_SECURE_SETTINGS, Mika's
+// approach) only for the fallback path and notifies the person only
+// when that fails; this loop is the Go half: reopen, restore, with
+// backoff so a flapping connection is not hammered.
 
 import (
 	"context"
 	"log"
 	"time"
-
-	"github.com/HyunSeob/droidpod/tsfunnel/wadb"
 )
 
 // recoveryBackoff spaces reopen attempts: 5 s doubling to a 60 s cap,
@@ -55,22 +58,19 @@ const (
 	recoveryReopen
 )
 
-func decideRecovery(want, running bool, shell wadb.Status, due bool) recoveryAction {
+// decideRecovery: shellReady is whether the selected backend (Shizuku
+// when ready, else wireless debugging) can serve shell right now. When
+// it cannot — Shizuku inactive after a reboot, wireless debugging off —
+// the supervisor waits quietly; the settings card and one notification
+// tell the person to re-activate, nothing retries in a loop.
+func decideRecovery(want, running, shellReady, due bool) recoveryAction {
 	if !want || running {
 		return recoveryIdle
 	}
-	switch shell {
-	case wadb.StatusConnected, wadb.StatusReady:
-		if due {
-			return recoveryReopen
-		}
-		return recoveryWaitShell
-	default:
-		// off / unpaired / no_port / refused / failed: shell cannot be
-		// reached yet. The Java watchdog re-enables wireless debugging
-		// or asks the person to; reopening waits for the port.
-		return recoveryWaitShell
+	if shellReady && due {
+		return recoveryReopen
 	}
+	return recoveryWaitShell
 }
 
 // startBgRecovery runs the supervisor for the life of the process.
@@ -89,10 +89,21 @@ func (a *App) startBgRecovery() {
 				backoff.reset()
 				continue
 			}
-			switch decideRecovery(want, st.Running, a.wadb.State().Status, backoff.due(now)) {
+			if !want {
+				backoff.reset()
+				continue
+			}
+			// Fresh backend selection each tick: Shizuku coming back
+			// (re-activated after a reboot) is picked up within seconds,
+			// and a dead Shizuku falls back to wireless debugging.
+			selCtx, selCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			backend := a.selectShellBackend(selCtx)
+			selCancel()
+			shellReady := backend != nil && backend.Ready()
+			switch decideRecovery(want, st.Running, shellReady, backoff.due(now)) {
 			case recoveryReopen:
 				ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-				_, err := a.bg.ensure(ctx, a.wadb, pkg)
+				_, err := a.bg.ensure(ctx, backend, pkg)
 				cancel()
 				if err != nil {
 					backoff.failed(time.Now())

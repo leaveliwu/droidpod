@@ -112,10 +112,17 @@ type App struct {
 	// wadb is the connection to this phone's own adbd over Wireless
 	// debugging (see the wadb package). It is set in main; nil in tests
 	// that do not exercise it, and the control handler refuses then.
-	wadb     *wadb.Manager
-	bg       bgDisplay
-	net      *networkManager
-	watchdog atomic.Pointer[tsWatchdog]
+	wadb *wadb.Manager
+	bg   bgDisplay
+	// Shizuku shell backend state (shellbackend.go): the last queried
+	// status and when, plus an RPC hook tests replace. Guarded by
+	// shellMu; shizukuRPC nil means callPhoneRPC.
+	shellMu     sync.Mutex
+	shizukuLast shizukuStatus
+	shizukuAt   time.Time
+	shizukuRPC  func(ctx context.Context, action string, params map[string]any) (json.RawMessage, error)
+	net         *networkManager
+	watchdog    atomic.Pointer[tsWatchdog]
 }
 
 func randomB64(n int) string {

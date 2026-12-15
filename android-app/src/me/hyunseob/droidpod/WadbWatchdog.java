@@ -31,6 +31,15 @@ import org.json.JSONObject;
  *
  * It also keeps NSD discovery running whenever the feature is on, even
  * if the settings screen was never opened after a process restart.
+ *
+ * Shizuku (fork.7) changes the deal: once Shizuku has been ready
+ * ("engaged"), the person may keep wireless debugging off on purpose,
+ * so this watchdog never writes adb_wifi_enabled and never pops the
+ * system dialog to recover. While Shizuku is ready there is nothing to
+ * recover; when it dies (reboot, stopped) the watchdog sends one
+ * notification asking for re-activation and otherwise stays quiet.
+ * Only a phone that never engaged Shizuku gets the wireless-debugging
+ * recovery above.
  */
 final class WadbWatchdog {
     private static final String TAG = "WadbWatchdog";
@@ -127,6 +136,7 @@ final class WadbWatchdog {
         long reenableAt = -1;
         boolean notifiedManual = false;
         boolean grantTriedThisEpisode = false;
+        boolean notifiedShizukuInactive = false;
         int reenableAttempts = 0;
         long lastGrantTryAt = 0;
         boolean firstPoll = true;
@@ -147,7 +157,14 @@ final class WadbWatchdog {
             boolean on = res.optBoolean("on", false);
             boolean paired = res.optBoolean("paired", false);
             String status = res.optString("status", "");
-            boolean connected = "connected".equals(status);
+            JSONObject shizuku = res.optJSONObject("shizuku");
+            String shizukuState = shizuku == null ? "" : shizuku.optString("state", "");
+            boolean shizukuReady = ShizukuState.READY.equals(shizukuState);
+            boolean shizukuEngaged = (shizuku != null && shizuku.optBoolean("engaged", false))
+                    || ShizukuShell.engaged(app);
+            // Shell is up if either backend serves it; a wireless-
+            // debugging drop while Shizuku is ready is not a drop.
+            boolean connected = "connected".equals(status) || shizukuReady;
             JSONObject bg = res.optJSONObject("bg");
             int bgDisplay = bg == null ? 0 : bg.optInt("display_id", 0);
             String bgPkg = bg == null ? "" : bg.optString("package", "");
@@ -159,12 +176,16 @@ final class WadbWatchdog {
             }
             long now = System.currentTimeMillis();
 
-            if (on && !WadbDiscovery.isRunning()) WadbDiscovery.start(app);
+            // Discovery only feeds the fallback backend; while Shizuku
+            // serves shell there is no port to track.
+            if (on && !shizukuReady && !WadbDiscovery.isRunning()) WadbDiscovery.start(app);
+            if (shizukuReady && WadbDiscovery.isRunning()) WadbDiscovery.stop();
             if (!on) {
                 wasConnected = false;
                 dropAt = -1;
                 reenableAt = -1;
                 notifiedManual = false;
+                notifiedShizukuInactive = false;
                 grantTriedThisEpisode = false;
                 reenableAttempts = 0;
                 cancelNotification(app);
@@ -196,14 +217,57 @@ final class WadbWatchdog {
                 reenableAt = -1;
                 reenableAttempts = 0;
                 notifiedManual = false;
-                Log.w(TAG, "wireless debugging connection lost, status=" + status);
-                diag(app, "检测到无线调试掉线（shell=" + status + "，权限="
-                        + (secureSettingsGranted(app) ? "已授予" : "未授予")
-                        + "，adb_wifi_enabled=" + wirelessDebuggingSetting(app) + "）");
+                Log.w(TAG, "shell connection lost, status=" + status
+                        + " shizuku=" + shizukuState);
+                diag(app, shizukuEngaged
+                        ? "检测到 shell 掉线（Shizuku=" + shizukuState + "，无线调试=" + status
+                                + "），不重开无线调试，等 Shizuku 重新激活。"
+                        : "检测到无线调试掉线（shell=" + status + "，权限="
+                                + (secureSettingsGranted(app) ? "已授予" : "未授予")
+                                + "，adb_wifi_enabled=" + wirelessDebuggingSetting(app) + "）");
                 Webhooks.dispatchAgentEvent(app, "bg_display_dropped", bgDisplay, bgPkg,
-                        "wireless debugging dropped; auto-reenable in progress");
+                        shizukuEngaged
+                                ? "shell dropped (Shizuku " + shizukuState
+                                        + "); waiting for Shizuku re-activation"
+                                : "wireless debugging dropped; auto-reenable in progress");
             }
             wasConnected = connected;
+
+            if (shizukuReady) {
+                // Shizuku serves shell: no adb_wifi_enabled writes, no
+                // recovery dialogs, no grant chasing. End any drop
+                // episode quietly; tsfunnel reopens the display itself.
+                if (dropAt >= 0) {
+                    diag(app, "Shizuku 就绪，后台屏幕走 Shizuku，不再重开无线调试。");
+                    Webhooks.dispatchAgentEvent(app, "bg_display_recovered",
+                            bgDisplay, bgPkg, "Shizuku ready; reopening");
+                }
+                dropAt = -1;
+                reenableAt = -1;
+                reenableAttempts = 0;
+                notifiedManual = false;
+                notifiedShizukuInactive = false;
+                grantTriedThisEpisode = false;
+                continue;
+            }
+            if (ShizukuState.suppressWadbRecovery(shizukuEngaged, shizukuState)) {
+                // Engaged but not ready (reboot, Shizuku stopped, or
+                // authorization revoked): never write adb_wifi_enabled
+                // or cycle the system dialog. One notification per drop
+                // episode asking for re-activation, then silence.
+                boolean bgRecovering = bg != null && bg.optBoolean("recovering", false);
+                if ((dropAt >= 0 || bgRecovering) && !notifiedShizukuInactive) {
+                    notifiedShizukuInactive = true;
+                    diag(app, "Shizuku 未就绪（" + shizukuState
+                            + "），已通知重新激活；不自动重开无线调试。");
+                    notifyShizukuInactive(app);
+                    Webhooks.dispatchAgentEvent(app, "bg_display_recovery_failed",
+                            bgDisplay, bgPkg,
+                            "Shizuku is " + shizukuState
+                                    + "; ask the user to re-activate Shizuku");
+                }
+                continue;
+            }
 
             boolean granted = secureSettingsGranted(app);
             WadbRecovery.Action action = WadbRecovery.decide(
@@ -414,6 +478,21 @@ final class WadbWatchdog {
                 collectTexts(nodes.optJSONObject(i), out);
             }
         }
+    }
+
+    /** One-shot: Shizuku needs re-activation (after a reboot, say). */
+    private static void notifyShizukuInactive(Context app) {
+        Intent launch = app.getPackageManager()
+                .getLaunchIntentForPackage(ShizukuShell.SHIZUKU_PACKAGE);
+        if (launch == null) {
+            launch = new Intent(app, MainActivity.class);
+        }
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        PendingIntent open = PendingIntent.getActivity(app, 33, launch,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        notify(app, "后台屏幕已断开", 4 * 60 * 60 * 1000L,
+                "Shizuku 未激活。点这里打开 Shizuku，用无线调试重新激活一次，"
+                        + "后台屏幕会自己恢复，授权不用重给。", open);
     }
 
     private static void notifyManual(Context app) {

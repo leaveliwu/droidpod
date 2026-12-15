@@ -190,6 +190,11 @@ public class MainActivity extends Activity {
     private Button wadbForgetButton;
     private Button bgTestButton;
     private Button bgStopButton;
+    private TextView shizukuStatusText;
+    private Button shizukuOpenButton;
+    private Button shizukuAuthButton;
+    private String lastShellBackend = "";
+    private String lastShizukuState = "";
     private int wadbTick;
     private boolean wadbPollBusy;
     private boolean wadbToggleBusy;
@@ -845,7 +850,8 @@ public class MainActivity extends Activity {
         TextView desc = text("通知栏里常见的三条：\n"
                 + "1.「DroidPod 运行中」是我们的常驻通知，已降到最低级别"
                 + "（无声音、无震动、折叠在底部），安卓 13 起可直接划掉，划掉不影响后台运行。\n"
-                + "2.「已连接到无线调试」是安卓系统的，后台屏靠无线调试，这条代码消不掉。\n"
+                + "2.「已连接到无线调试」是安卓系统的：走无线调试后端时消不掉；"
+                + "改用 Shizuku 后端（后台屏幕卡）并关掉无线调试，这条就没了。\n"
                 + "3.「DroidPod 正在其他应用的上层显示」是系统的悬浮窗警告，悬浮球开着就有，代码也消不掉。\n"
                 + "后两条只能手动最小化：长按那条通知 → 点「更多设置」或齿轮 → 选「静默/最小化」"
                 + "（MIUI 里也可能叫「不重要通知」），之后它只折叠在通知栏底部，不再占地方。",
@@ -908,7 +914,8 @@ public class MainActivity extends Activity {
                 "去开启", v -> openDeepLink(appNotificationIntent(),
                         "设置 → 应用 → DroidPod → 通知管理 → 允许通知"));
         addPermRow(card, "wireless", "无线调试",
-                "后台虚拟屏的 shell 通道。被系统关掉时 DroidPod 会自动重开（见下）。",
+                "后台虚拟屏的 shell 通道（Shizuku 就绪后可关，见后台屏幕卡）。"
+                        + "走无线调试时被系统关掉，DroidPod 会自动重开（见下）。",
                 "去开启", v -> openDeepLink(WadbWatchdog.wirelessDebuggingIntent(),
                         "设置 → 更多设置 → 开发者选项 → 无线调试"));
         addPermRow(card, "dev", "开发者选项",
@@ -1025,7 +1032,9 @@ public class MainActivity extends Activity {
                 Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 1);
         TextView wireless = permStatusTexts.get("wireless");
         if (wireless != null) {
-            String label = "connected".equals(lastWadbStatus) ? "已连接"
+            boolean shizukuReady = ShizukuState.READY.equals(lastShizukuState);
+            String label = shizukuReady ? "可关（Shizuku 已就绪）"
+                    : "connected".equals(lastWadbStatus) ? "已连接"
                     : "no_port".equals(lastWadbStatus) ? "未开（会自动重开）"
                     : lastWadbStatus.isEmpty() ? "未知" : wadbStatusLabel(lastWadbStatus);
             setText(wireless, "状态：" + label
@@ -1037,9 +1046,11 @@ public class MainActivity extends Activity {
         if (secure != null) {
             boolean granted = WadbWatchdog.secureSettingsGranted(this);
             setText(secure, "状态：" + (granted ? "已授予（shell 自动授予）"
-                    : WadbWatchdog.secureSettingsOptOut(this)
-                            ? "未授予（你已撤销，不会自动再授）"
-                            : "未授予（配对连接后自动授予）"));
+                    : ShizukuState.READY.equals(lastShizukuState)
+                            ? "未授予（走 Shizuku 时不需要）"
+                            : WadbWatchdog.secureSettingsOptOut(this)
+                                    ? "未授予（你已撤销，不会自动再授）"
+                                    : "未授予（配对连接后自动授予）"));
         }
     }
 
@@ -1058,11 +1069,17 @@ public class MainActivity extends Activity {
             missing.add("电池优化豁免（权限清单）");
         }
         if (!notificationsAllowed()) missing.add("通知权限（权限清单）");
-        if ("no_port".equals(res.optString("status", ""))) {
+        // Shizuku ready: wireless debugging and the secure-settings
+        // grant are not missing anything — that is the point.
+        JSONObject shizuku = res.optJSONObject("shizuku");
+        boolean shizukuReady = shizuku != null
+                && ShizukuState.READY.equals(shizuku.optString("state", ""));
+        if (!shizukuReady && "no_port".equals(res.optString("status", ""))) {
             missing.add(WadbWatchdog.secureSettingsGranted(this)
                     ? "无线调试（正在自动重开）" : "无线调试（点「打开无线调试」）");
         }
-        if (res.optBoolean("paired", false) && !WadbWatchdog.secureSettingsGranted(this)
+        if (!shizukuReady && res.optBoolean("paired", false)
+                && !WadbWatchdog.secureSettingsGranted(this)
                 && !WadbWatchdog.secureSettingsOptOut(this)) {
             missing.add("修改系统设置（连接后自动授予）");
         }
@@ -1217,19 +1234,20 @@ public class MainActivity extends Activity {
     private LinearLayout buildWadbCard() {
         LinearLayout card = card();
         card.addView(text("Background screen", 16, TEXT, true));
-        TextView desc = text("开启后，DroidPod 会通过无线调试以 shell 身份连接本机，"
-                + "把应用放到一块后台虚拟屏幕上操作，不占用你正在看的屏幕。"
-                + "shell 权限远超普通应用：能启动应用、注入点击和输入、读取界面。"
-                + "只在你信任已连接的客户端时开启。默认关闭；配对只需一次，"
-                + "「忘记配对」可撤销。配对后 DroidPod 会用 shell 给自己授予"
-                + "「修改系统设置」权限（下方权限清单可撤销）：无线调试被系统关掉时"
-                + "自动重新打开、重连并恢复后台屏幕，不用你管；自动恢复失败才会通知你。"
+        TextView desc = text("开启后，DroidPod 以 shell 身份把应用放到一块后台虚拟屏幕上操作，"
+                + "不占用你正在看的屏幕。shell 通道有两条：优先 Shizuku（推荐，见下），"
+                + "Shizuku 没就绪时自动回退无线调试。shell 权限远超普通应用：能启动应用、"
+                + "注入点击和输入、读取界面。只在你信任已连接的客户端时开启。默认关闭。"
+                + "走无线调试时配对只需一次，「忘记配对」可撤销；配对后 DroidPod 会用 shell "
+                + "给自己授予「修改系统设置」权限（下方权限清单可撤销），无线调试被系统关掉时"
+                + "自动重新打开、重连并恢复后台屏幕，自动恢复失败才会通知你。"
                 + "端口变化 DroidPod 会自动发现，不用重新配对。",
                 12, TEXT_DIM, false);
         desc.setLineSpacing(dp(2), 1f);
         card.addView(desc, topMargin(4));
 
-        TextView switchDesc = text("默认关闭。开启后开始发现无线调试端口。", 12, TEXT_DIM, false);
+        TextView switchDesc = text("默认关闭。这个开关同时控制 Shizuku 与无线调试两条 shell 通道；"
+                + "关掉后后台屏幕不可用。", 12, TEXT_DIM, false);
         switchDesc.setLineSpacing(dp(2), 1f);
         wadbSwitch = new Switch(this);
         int[][] states = {{android.R.attr.state_checked}, {}};
@@ -1245,6 +1263,25 @@ public class MainActivity extends Activity {
         wadbStatusText = text("状态：正在查询…", 13, TEXT, true);
         card.addView(wadbStatusText, topMargin(12));
 
+        addDivider(card, 16);
+        card.addView(text("Shizuku（推荐，免无线调试弹窗）", 14, TEXT, true), topMargin(14));
+        TextView shizukuDesc = text("装 Shizuku → 打开无线调试，在 Shizuku 里用无线调试激活一次 → "
+                + "点下面「请求 Shizuku 授权」允许 DroidPod → 之后就可以关掉无线调试，"
+                + "后台屏幕照常开，不再弹「已连接到无线调试」，也不会周期弹窗恢复。"
+                + "手机重启后 Shizuku 需要重新激活一次（再开无线调试激活即可，授权不用重给）。"
+                + "Shizuku 没就绪时自动回退到下面的无线调试配对。", 12, TEXT_DIM, false);
+        shizukuDesc.setLineSpacing(dp(2), 1f);
+        card.addView(shizukuDesc, topMargin(4));
+        shizukuStatusText = text("Shizuku：正在查询…", 13, TEXT, true);
+        card.addView(shizukuStatusText, topMargin(10));
+        shizukuOpenButton = button("打开 Shizuku", false);
+        shizukuOpenButton.setOnClickListener(v -> openShizukuApp());
+        shizukuAuthButton = button("请求 Shizuku 授权", true);
+        shizukuAuthButton.setOnClickListener(v -> requestShizukuPermission());
+        card.addView(buttonRow(shizukuOpenButton, shizukuAuthButton), topMargin(10));
+
+        addDivider(card, 16);
+        card.addView(text("无线调试（回退通道）", 14, TEXT, true), topMargin(14));
         Button devOptions = button("打开开发者选项", false);
         devOptions.setOnClickListener(v -> open(
                 new Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
@@ -1395,12 +1432,16 @@ public class MainActivity extends Activity {
         String status = res.optString("status", "");
         lastWadbStatus = status;
         StringBuilder line = new StringBuilder("状态：").append(wadbStatusLabel(status));
+        lastShellBackend = res.optString("shell_backend", "");
+        if ("shizuku".equals(lastShellBackend)) line.append(" · 当前后端：Shizuku");
+        else if ("wadb".equals(lastShellBackend)) line.append(" · 当前后端：无线调试");
         String missing = missingPermissionsHint(res);
         if (!missing.isEmpty()) line.append(" · 缺：").append(missing);
         if (res.optBoolean("paired", false)) line.append(" · 已配对");
         int port = res.optInt("port", 0);
         if (port > 0) line.append(" · 端口 ").append(port);
         setText(wadbStatusText, line.toString());
+        applyShizukuStatus(res.optJSONObject("shizuku"));
         if (wadbToggleBusy) return;
         boolean on = res.optBoolean("on", false);
         if (wadbSwitch.isChecked() != on) {
@@ -1410,9 +1451,11 @@ public class MainActivity extends Activity {
         }
         // Self-heal discovery: feature on but this process (re)started
         // since, or turned off elsewhere while discovery still runs.
-        if (on && !WadbDiscovery.isRunning()) {
+        // While Shizuku serves shell there is no port to track.
+        boolean shizukuReady = ShizukuState.READY.equals(lastShizukuState);
+        if (on && !shizukuReady && !WadbDiscovery.isRunning()) {
             WadbDiscovery.start(this);
-        } else if (!on && WadbDiscovery.isRunning()) {
+        } else if ((!on || shizukuReady) && WadbDiscovery.isRunning()) {
             WadbDiscovery.stop();
         }
     }
@@ -1430,6 +1473,66 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Reflects the shizuku object of a /control/wadb answer in the card. */
+    private void applyShizukuStatus(JSONObject shizuku) {
+        if (shizukuStatusText == null) return;
+        if (shizuku == null) {
+            // Older tsfunnel or the query failed: ask the app side
+            // directly so the card still shows the real state.
+            String state = ShizukuShell.state(this);
+            lastShizukuState = state;
+            setText(shizukuStatusText, "Shizuku：" + ShizukuState.label(state));
+            return;
+        }
+        lastShizukuState = shizuku.optString("state", "");
+        StringBuilder line = new StringBuilder("Shizuku：")
+                .append(ShizukuState.label(lastShizukuState));
+        if (ShizukuState.READY.equals(lastShizukuState)) {
+            line.append(" · 后台屏幕优先走 Shizuku，可关无线调试");
+        } else if (ShizukuState.UNAUTHORIZED.equals(lastShizukuState)) {
+            line.append(" · 点「请求 Shizuku 授权」允许 DroidPod");
+        } else if (ShizukuState.INACTIVE.equals(lastShizukuState)) {
+            line.append(" · 打开 Shizuku，用无线调试激活一次");
+        } else if (ShizukuState.NOT_INSTALLED.equals(lastShizukuState)) {
+            line.append(" · 先安装 Shizuku（shizuku.rikka.app）");
+        }
+        setText(shizukuStatusText, line.toString());
+        if (shizukuAuthButton != null) {
+            setEnabled(shizukuAuthButton,
+                    ShizukuState.UNAUTHORIZED.equals(lastShizukuState));
+        }
+    }
+
+    private void openShizukuApp() {
+        Intent launch = getPackageManager()
+                .getLaunchIntentForPackage(ShizukuShell.SHIZUKU_PACKAGE);
+        if (launch == null) {
+            setWadbDetail("还没装 Shizuku：到 shizuku.rikka.app 下载安装，"
+                    + "再回来打开它、用无线调试激活一次。");
+            return;
+        }
+        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        open(launch, null);
+    }
+
+    private void requestShizukuPermission() {
+        if (ShizukuShell.requestPermission(this)) {
+            setWadbDetail("已向 Shizuku 请求授权：在弹出的 Shizuku 对话框里允许 DroidPod，"
+                    + "然后回来点「自检后台屏幕」。");
+        } else if (ShizukuState.READY.equals(ShizukuShell.state(this))) {
+            setWadbDetail("Shizuku 已授权且就绪，后台屏幕会优先走 Shizuku。");
+        } else if (ShizukuState.INACTIVE.equals(ShizukuShell.state(this))) {
+            setWadbDetail("Shizuku 还没激活：先打开无线调试，再到 Shizuku 里用无线调试激活一次，"
+                    + "回来再请求授权。");
+        } else if (ShizukuState.NOT_INSTALLED.equals(ShizukuShell.state(this))) {
+            setWadbDetail("还没装 Shizuku：到 shizuku.rikka.app 下载安装。");
+        } else {
+            setWadbDetail("Shizuku 拒绝了再次请求（可能选过「不再询问」）："
+                    + "打开 Shizuku，在已授权应用里手动允许 DroidPod。");
+        }
+        pollWadbStatus();
+    }
+
     private void setWadbEnabled(boolean on) {
         wadbToggleBusy = true;
         setEnabled(wadbSwitch, false);
@@ -1438,11 +1541,13 @@ public class MainActivity extends Activity {
             wadbToggleBusy = false;
             setEnabled(wadbSwitch, true);
             if (wadbOk(res, err)) {
-                if (on) WadbDiscovery.start(this);
+                if (on && !ShizukuState.READY.equals(lastShizukuState)) {
+                    WadbDiscovery.start(this);
+                }
                 applyWadbStatus(res);
                 setWadbDetail(on
-                        ? "已开启。打开无线调试并完成配对（只需一次），状态会变成已连接。"
-                        : "已关闭，后台屏幕不可用。配对保留，重新开启不用再配对。");
+                        ? "已开启。Shizuku 就绪就走 Shizuku；否则打开无线调试并完成配对（只需一次）。"
+                        : "已关闭，后台屏幕不可用（Shizuku 通道也一并关）。配对保留，重新开启不用再配对。");
             } else {
                 wadbSwitchSyncing = true;
                 wadbSwitch.setChecked(!on);
@@ -1524,9 +1629,11 @@ public class MainActivity extends Activity {
             if (wadbOk(res, err)) {
                 applyWadbStatus(res);
                 String id = res.optString("shell_id", "").trim();
+                String backend = res.optString("shell_backend", "");
                 setWadbDetail(id.isEmpty()
                         ? "已连接，但本机服务没有返回 shell 身份。"
-                        : "shell 身份：" + id);
+                        : "shell 身份（" + ("shizuku".equals(backend) ? "Shizuku" : "无线调试")
+                                + "）：" + id);
             } else {
                 setWadbDetail("验证失败：" + wadbError(res, err));
             }
@@ -1565,7 +1672,7 @@ public class MainActivity extends Activity {
     // it to /data/local/tmp over the wadb connection.
     private void testBackgroundScreen() {
         if (!wadbSwitch.isChecked()) {
-            setWadbDetail("先打开上面的开关，并确认状态是已连接。");
+            setWadbDetail("先打开上面的开关。Shizuku 就绪走 Shizuku，否则需无线调试已配对连接。");
             return;
         }
         setEnabled(bgTestButton, false);
@@ -1614,7 +1721,14 @@ public class MainActivity extends Activity {
                 int displayId = bg == null ? -1 : bg.optInt("display_id", -1);
                 StringBuilder sb = new StringBuilder();
                 sb.append("后台屏幕已开：display ").append(displayId)
-                        .append("，计算器已启动到该屏，主屏不受影响。\n");
+                        .append("，计算器已启动到该屏，主屏不受影响。");
+                String backend = r.optString("shell_backend", "");
+                if (!backend.isEmpty()) {
+                    sb.append("shell 后端：")
+                            .append("shizuku".equals(backend) ? "Shizuku" : "无线调试")
+                            .append("。");
+                }
+                sb.append("\n");
                 if (bg != null) {
                     sb.append("scrcpy server 运行中，视频流已收 ")
                             .append(bg.optLong("video_kb", 0)).append(" KB。\n");

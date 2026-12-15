@@ -32,15 +32,19 @@ Seven tools accept `display`: `phone_get_tree`, `phone_screenshot`, `phone_click
   runs there while the main screen stays the user's, so agents should prefer it for screen work and use
   the main screen only when the task must happen there. It opens automatically once it has been set up and
   tested once in settings; `phone_status.background_display` reports `running`, `display_id`, the package
-  last started there, and `enabled`/`paired`/`shell_status`.
+  last started there, `enabled`/`paired`/`shell_status`, and the shell backend: `shell_backend`
+  (`shizuku` preferred, `wadb` = wireless-debugging fallback) with `shizuku_state`
+  (`not_installed`/`inactive`/`unauthorized`/`ready`).
 - `display: "main"` (the default) is the phone's own screen.
 - `phone_global_action` and `phone_open_url` are main-only: passing `display: "background"` to them (or to
   any other tool without the parameter) returns `not_sent` / `unsupported_display_action`. To browse in
   the background, open the browser with `phone_open_app` + `display: "background"` and navigate there.
 - If the background display cannot be opened, the call fails with `background_display_unavailable` and
-  nothing ran there. The fix is on the phone (Background screen switch on, wireless debugging on and
-  paired, test button tapped once); agents should ask the user rather than silently taking over the main
-  screen.
+  nothing ran there. The fix is on the phone (Background screen switch on; shell from Shizuku — install
+  Shizuku, activate it once through wireless debugging, authorize DroidPod, after which wireless
+  debugging can stay off — or from wireless debugging on and paired as fallback; test button tapped
+  once); agents should ask the user rather than silently taking over the main screen. After a reboot
+  Shizuku needs one re-activation; `shizuku_state: inactive` says so.
 - `node_id`s and screenshot coordinates belong to the display they came from. A `node_id` is valid only
   for the latest tree **of that display**; an older or cross-display id fails with `stale_node` plus a
   fresh tree.
@@ -57,9 +61,9 @@ settings; no webhook URL is needed for this tool.
 | Event | Meaning | What the agent should do |
 | --- | --- | --- |
 | `bg_user_message` | The person typed a message for the agent in the floating capsule; carries `message` | Act on it, then ack with `phone_ack_messages` |
-| `bg_display_dropped` | The background display / wireless debugging dropped | Wait for recovery or check `phone_status.background_display` |
-| `bg_display_recovered` | Wireless debugging reconnected; background display reopening | Re-read the background screen before acting (`node_id`s from before are stale) |
-| `bg_display_recovery_failed` | Auto-recovery was refused or timed out | Ask the user to re-enable wireless debugging |
+| `bg_display_dropped` | The background display / shell backend dropped | Wait for recovery or check `phone_status.background_display` |
+| `bg_display_recovered` | Shell backend back (Shizuku ready or wireless debugging reconnected); background display reopening | Re-read the background screen before acting (`node_id`s from before are stale) |
+| `bg_display_recovery_failed` | Auto-recovery was refused/timed out, or Shizuku needs re-activation | Ask the user to re-activate Shizuku, or re-enable wireless debugging |
 | `bg_takeover_needed` | Background app shows a login / captcha / payment / password screen | Ask the user to take over; do not enter credentials or solve captchas |
 | `bg_task_status` | Reserved for background task status changes | — |
 

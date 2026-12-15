@@ -110,8 +110,10 @@ echo "[2/4] aapt2 + javac (app)..."
   --java "$OUT/gen" \
   "$OUT/res.zip"
 find "$DIR/src" "$OUT/gen" -name "*.java" > "$OUT/sources.txt"
+# Bundled libraries (android-app/libs, the Shizuku API), as in build.sh.
+LIBS_CP="$(ls "$DIR"/libs/*.jar 2>/dev/null | paste -sd: -)"
 javac -encoding UTF-8 -source 11 -target 11 -Xlint:-options \
-  -classpath "$ANDROID_JAR" -d "$OUT/classes" @"$OUT/sources.txt"
+  -classpath "$ANDROID_JAR${LIBS_CP:+:$LIBS_CP}" -d "$OUT/classes" @"$OUT/sources.txt"
 
 # ---- The tests -------------------------------------------------------------------
 echo "[3/4] javac (tests)..."
@@ -140,5 +142,5 @@ UPDATE=false
 # shellcheck disable=SC2086
 java -Dfile.encoding=UTF-8 \
   -Dgolden.dir="$TESTS/golden" -Dgolden.update="$UPDATE" -Dcontract.dir="$DIR/../contract" \
-  -cp "$OUT/config:$TESTS/resources:$OUT/test-classes:$OUT/classes:$OUT/lib/*:$ANDROID_JAR" \
+  -cp "$OUT/config:$TESTS/resources:$OUT/test-classes:$OUT/classes:$DIR/libs/*:$OUT/lib/*:$ANDROID_JAR" \
   org.junit.runner.JUnitCore $CLASSES

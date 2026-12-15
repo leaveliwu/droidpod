@@ -150,13 +150,18 @@ fi
 
 echo "[3/6] javac..."
 find "$DIR/src" "$BUILD/gen" -name "*.java" > "$BUILD/sources.txt"
+# Bundled libraries (android-app/libs, see NOTICE): the Shizuku API
+# 13.1.5 classes.jar files extracted from the Maven Central AARs. There
+# is no Gradle here, so they ride the javac classpath and the d8 input
+# list directly.
+LIBS_CP="$(ls "$DIR"/libs/*.jar 2>/dev/null | paste -sd: -)"
 javac -encoding UTF-8 -source 11 -target 11 -Xlint:-options \
-  -classpath "$ANDROID_JAR" -d "$BUILD/classes" @"$BUILD/sources.txt"
+  -classpath "$ANDROID_JAR${LIBS_CP:+:$LIBS_CP}" -d "$BUILD/classes" @"$BUILD/sources.txt"
 
 echo "[4/6] d8..."
 find "$BUILD/classes" -name "*.class" > "$BUILD/classes.txt"
 # shellcheck disable=SC2046
-"$BT/d8" --min-api 28 --lib "$ANDROID_JAR" --output "$BUILD/dex" $(cat "$BUILD/classes.txt")
+"$BT/d8" --min-api 28 --lib "$ANDROID_JAR" --output "$BUILD/dex" $(cat "$BUILD/classes.txt") "$DIR"/libs/*.jar
 
 echo "[5/6] package classes.dex + libtsfunnel.so & zipalign..."
 cp "$BUILD/unaligned.apk" "$BUILD/with-dex.apk"

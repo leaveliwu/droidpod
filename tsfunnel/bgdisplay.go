@@ -5,7 +5,9 @@ package main
 // the APK assets (v5.0.1, the version Pinky bundles; Apache-2.0, its
 // LICENSE is in assets next to it); the app extracts it and hands the
 // path over the sealed control link. Here it is pushed to
-// /data/local/tmp over the wadb connection and run as the shell user
+// /data/local/tmp through the selected shell backend (Shizuku when
+// ready, else the wadb connection; see shellbackend.go) and run as the
+// shell user
 // with new_display, which creates a trusted virtual display an ordinary
 // app cannot. The video stream is read and discarded (counted) so the
 // server never blocks on an unread socket; showing it is stage 5.
@@ -33,8 +35,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/HyunSeob/droidpod/tsfunnel/wadb"
 )
 
 const scrcpyVersion = "5.0.1"
@@ -61,6 +61,9 @@ type bgDisplay struct {
 	// once shell is back; an explicit stop clears want.
 	want    bool
 	wantPkg string
+	// backendName is the shell backend that opened the current (or
+	// last) session: "shizuku" or "wadb", for status reporting.
+	backendName string
 }
 
 type bgSession struct {
@@ -105,6 +108,9 @@ type bgVideoPacket struct {
 
 type bgStatus struct {
 	Running bool `json:"running"`
+	// ShellBackend is "shizuku" or "wadb": which backend opened (or
+	// would reopen) the display.
+	ShellBackend string `json:"shell_backend,omitempty"`
 	// Recovering: the session died but is wanted; it reopens by itself
 	// once wireless debugging / shell returns.
 	Recovering bool   `json:"recovering,omitempty"`
@@ -132,28 +138,29 @@ func (b *bgDisplay) status() bgStatus {
 	s := b.sess
 	lastErr := b.lastErr
 	want, wantPkg := b.want, b.wantPkg
+	backendName := b.backendName
 	b.mu.Unlock()
 	if s == nil {
-		st := bgStatus{Running: false, Error: lastErr}
+		st := bgStatus{Running: false, ShellBackend: backendName, Error: lastErr}
 		if want {
 			st.Recovering = true
 			st.Package = wantPkg
 			if st.Error == "" {
-				st.Error = "background display interrupted; reopening when wireless debugging returns"
+				st.Error = "background display interrupted; reopening when shell (Shizuku or wireless debugging) returns"
 			}
 		}
 		return st
 	}
 	select {
 	case <-s.exited:
-		st := bgStatus{Running: false, DisplayID: s.displayID, Package: s.pkg,
+		st := bgStatus{Running: false, ShellBackend: backendName, DisplayID: s.displayID, Package: s.pkg,
 			LastLog: s.lastLog(), Error: "scrcpy server exited"}
 		if want {
 			st.Recovering = true
 			if wantPkg != "" {
 				st.Package = wantPkg
 			}
-			st.Error = "background display interrupted (wireless debugging dropped?); reopening automatically when it returns"
+			st.Error = "background display interrupted (shell dropped?); reopening automatically when it returns"
 		}
 		return st
 	default:
@@ -161,13 +168,14 @@ func (b *bgDisplay) status() bgStatus {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return bgStatus{
-		Running:   true,
-		DisplayID: s.displayID,
-		Package:   s.pkg,
-		VideoKB:   s.videoBytes / 1024,
-		Packets:   s.packets,
-		StartedAt: s.startedAt.Format(time.RFC3339),
-		LastLog:   s.lastLogLocked(),
+		Running:      true,
+		ShellBackend: backendName,
+		DisplayID:    s.displayID,
+		Package:      s.pkg,
+		VideoKB:      s.videoBytes / 1024,
+		Packets:      s.packets,
+		StartedAt:    s.startedAt.Format(time.RFC3339),
+		LastLog:      s.lastLogLocked(),
 	}
 }
 
@@ -187,7 +195,7 @@ func (s *bgSession) lastLogLocked() string {
 // start opens the background display and launches pkg on it. Starting
 // while one is already running returns the running session instead of
 // stacking a second server.
-func (b *bgDisplay) start(ctx context.Context, m *wadb.Manager, jarPath string, width, height, dpi int, pkg string, keepActive bool) (bgStatus, error) {
+func (b *bgDisplay) start(ctx context.Context, m shellBackend, jarPath string, width, height, dpi int, pkg string, keepActive bool) (bgStatus, error) {
 	b.mu.Lock()
 	if jarPath != "" {
 		b.jarPath, b.width, b.height, b.dpi = jarPath, width, height, dpi
@@ -215,6 +223,9 @@ func (b *bgDisplay) start(ctx context.Context, m *wadb.Manager, jarPath string, 
 	}
 	b.mu.Unlock()
 
+	if m == nil {
+		return b.fail(errors.New("background display unavailable: turn on Background screen in DroidPod settings first (Shizuku or wireless debugging provides the shell)"))
+	}
 	if width <= 0 || height <= 0 {
 		width, height = 1080, 2340
 	}
@@ -233,7 +244,7 @@ func (b *bgDisplay) start(ctx context.Context, m *wadb.Manager, jarPath string, 
 	// the server deletes the jar it runs from.
 	if size, err := m.StatSize(ctx, shared); err != nil || size != int64(len(jar)) {
 		tmp := shared + ".tmp"
-		if err := m.Push(ctx, tmp, jar); err != nil {
+		if err := m.PushFile(ctx, jarPath, tmp, jar); err != nil {
 			return b.fail(fmt.Errorf("push scrcpy jar: %w", err))
 		}
 		out, err := m.Shell(ctx, "mv "+tmp+" "+shared+" && echo ok")
@@ -300,6 +311,7 @@ func (b *bgDisplay) start(ctx context.Context, m *wadb.Manager, jarPath string, 
 
 	b.mu.Lock()
 	b.sess = s
+	b.backendName = m.Name()
 	b.lastErr = ""
 	b.want = true
 	if pkg != "" {
@@ -307,7 +319,7 @@ func (b *bgDisplay) start(ctx context.Context, m *wadb.Manager, jarPath string, 
 		b.launchedAt = time.Now()
 	}
 	b.mu.Unlock()
-	log.Printf("[BgDisplay] started display=%d pkg=%s", id, pkg)
+	log.Printf("[BgDisplay] started display=%d pkg=%s backend=%s", id, pkg, m.Name())
 	return b.status(), nil
 }
 
@@ -323,9 +335,9 @@ func (b *bgDisplay) fail(err error) (bgStatus, error) {
 // when it is closed and the app has handed over start parameters at least
 // once (the settings card's test button does). pkg, when given, is
 // started on the display either way.
-func (b *bgDisplay) ensure(ctx context.Context, m *wadb.Manager, pkg string) (bgStatus, error) {
+func (b *bgDisplay) ensure(ctx context.Context, m shellBackend, pkg string) (bgStatus, error) {
 	if m == nil {
-		return b.status(), errors.New("background display unavailable: turn on Background screen in DroidPod settings and pair wireless debugging first")
+		return b.status(), errors.New("background display unavailable: turn on Background screen in DroidPod settings first (Shizuku or wireless debugging provides the shell)")
 	}
 	st := b.status()
 	if st.Running {
@@ -341,8 +353,8 @@ func (b *bgDisplay) ensure(ctx context.Context, m *wadb.Manager, pkg string) (bg
 	if jarPath == "" {
 		return st, errors.New("background display is not open yet: open DroidPod settings, turn on Background screen and tap the test button once, then retry")
 	}
-	if !m.State().On {
-		return st, errors.New("background display is off: turn on Background screen in DroidPod settings and make sure wireless debugging is on")
+	if !m.Ready() {
+		return st, errors.New("background display shell is not ready: activate Shizuku and authorize DroidPod, or turn on wireless debugging and pair it, in DroidPod settings")
 	}
 	return b.start(ctx, m, jarPath, width, height, dpi, pkg, keepActive)
 }
@@ -397,7 +409,7 @@ func (s *bgSession) readLogs() {
 
 // connect opens the video then control sockets in the order the server
 // accepts them and reads the device-name and codec headers.
-func (s *bgSession) connect(ctx context.Context, m *wadb.Manager) error {
+func (s *bgSession) connect(ctx context.Context, m shellBackend) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var err error
@@ -422,7 +434,7 @@ func (s *bgSession) connect(ctx context.Context, m *wadb.Manager) error {
 	return nil
 }
 
-func (s *bgSession) dialSocket(ctx context.Context, m *wadb.Manager, dummy bool) (net.Conn, error) {
+func (s *bgSession) dialSocket(ctx context.Context, m shellBackend, dummy bool) (net.Conn, error) {
 	name := fmt.Sprintf("localabstract:scrcpy_%08x", s.scid)
 	var lastErr error
 	for {
