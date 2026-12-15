@@ -194,6 +194,10 @@ public class BridgeService extends Service {
         registerPowerReceivers();
         startLocalRpcServer();
         supervisor.startTsFunnelSupervisor();
+        // Hand tsfunnel the background-display start parameters (jar,
+        // metrics, mode) so agent operations open it without anyone
+        // tapping the settings self-check after a restart (fork.8).
+        BgParams.pushAtStartup(this);
         // Periodically sync Tailscale health & battery/data restrictions in the
         // background so alerts surface even when the user hasn't opened the app.
         monitorScheduler.scheduleWithFixedDelay(() -> {

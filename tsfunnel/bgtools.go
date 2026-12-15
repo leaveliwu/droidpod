@@ -2,8 +2,9 @@ package main
 
 // Stage 3 of the Pinky port (see PINKY-PLAN.md): the MCP tools' display
 // argument. "main" (or absent) is the existing behaviour; "background"
-// targets the scrcpy background display, opening it first when the app
-// has handed over start parameters once. The resolved display id travels
+// targets the scrcpy background display, opening it first from the
+// parameters the app pushes on every start (bgmode.go for the opening
+// modes). The resolved display id travels
 // to the Android app as _display_id; the client-facing display argument
 // never reaches the phone RPC.
 
@@ -29,7 +30,7 @@ var displayTools = map[string]bool{
 var displayProp = map[string]any{
 	"type":        "string",
 	"enum":        []string{"main", "background"},
-	"description": "Which display to act on. Prefer \"background\" for agent work: the hidden virtual display (Background screen in DroidPod settings), where the app runs while the main screen stays the user's and is not disturbed. It opens automatically once set up and tested once in settings; phone_status reports it under background_display, and if it cannot be opened the call fails with background_display_unavailable (ask the user to check those settings rather than silently switching to main). Default \"main\" is the phone's own screen; use it only when the task must happen there. node_ids and screenshot coordinates belong to the display they came from and do not transfer between displays. Only phone_get_tree, phone_screenshot, phone_click, phone_type, phone_scroll, phone_wait and phone_open_app accept \"background\"; other tools return unsupported_display_action.",
+"description": "Which display to act on. Prefer \"background\" for agent work: the hidden virtual display (Background screen in DroidPod settings), where the app runs while the main screen stays the user's and is not disturbed. Do not open or close it yourself; just use it. Its opening mode (phone_status.background_display.bg_mode) decides the lifecycle: \"ondemand\" (default) opens on the first background operation and closes by itself after 2 minutes without one, reopening on the next; \"resident\" stays open and reopens itself after a drop; \"off\" refuses background operations until the user changes the mode in settings. If it cannot be opened the call fails with background_display_unavailable (ask the user to check those settings rather than silently switching to main). Default \"main\" is the phone's own screen; use it only when the task must happen there. node_ids and screenshot coordinates belong to the display they came from and do not transfer between displays. Only phone_get_tree, phone_screenshot, phone_click, phone_type, phone_scroll, phone_wait and phone_open_app accept \"background\"; other tools return unsupported_display_action.",
 }
 
 // prepareDisplay validates and strips the display argument. It reports
@@ -179,7 +180,7 @@ func (a *App) injectBackgroundDisplay(raw json.RawMessage) json.RawMessage {
 		return raw
 	}
 	st := a.bg.status()
-	bg := map[string]any{"running": st.Running}
+	bg := map[string]any{"running": st.Running, "bg_mode": st.BgMode}
 	if st.Recovering {
 		bg["recovering"] = true
 	}

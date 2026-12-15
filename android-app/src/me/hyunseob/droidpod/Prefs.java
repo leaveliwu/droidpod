@@ -59,6 +59,23 @@ final class Prefs {
      *  an always-active second display can disturb other apps' background
      *  playback (reported with Bilibili). Takes effect on next bg start. */
     public static final String KEY_BG_KEEP_ACTIVE = "bg_keep_active";
+    /** Background-display opening mode (fork.8): resident / ondemand /
+     *  off. Default ondemand, including for upgrades that never set it:
+     *  the first background operation opens the display, 2 idle minutes
+     *  close it. The Background screen master switch stays the shell
+     *  authorization gate; the mode only governs the display lifecycle
+     *  under it. Pushed to tsfunnel with the start parameters. */
+    public static final String KEY_BG_MODE = "bg_mode";
+    public static final String BG_MODE_RESIDENT = "resident";
+    public static final String BG_MODE_ONDEMAND = "ondemand";
+    public static final String BG_MODE_OFF = "off";
+
+    public static String bgMode(Context ctx) {
+        String mode = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString(KEY_BG_MODE, BG_MODE_ONDEMAND);
+        return BG_MODE_RESIDENT.equals(mode) || BG_MODE_OFF.equals(mode)
+                ? mode : BG_MODE_ONDEMAND;
+    }
     private static volatile Pattern pairingCodePattern;
     /** The saved webhook URL and signing secret, blanked out of DroidPod's own screen like the code. */
     private static volatile String[] webhookRedactions = new String[0];

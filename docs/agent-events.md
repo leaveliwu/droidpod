@@ -25,7 +25,7 @@ nothing while paused):
 | `bg_display_recovered` | Wireless debugging reconnected; background display reopening |
 | `bg_display_recovery_failed` | Auto-recovery refused/timed out; a human must re-enable wireless debugging |
 | `bg_takeover_needed` | Background app shows a login / captcha / payment / password screen (accessibility keyword scan, ~30 s cadence, one event per app+category per 10 min) |
-| `bg_task_status` | Reserved for background task status changes |
+| `bg_task_status` | Background task status: stopped by the user from the floating card, or the ondemand display closed after 2 idle minutes (`idle_timeout` detail; reopens on the next background operation) |
 | `bg_user_message` | The person typed a message for the agent in the floating capsule; carries `message` text (see below) |
 
 ## Long connection: `phone_wait_event`
@@ -58,7 +58,7 @@ nothing while paused):
 ```http
 POST /hook HTTP/1.1
 Content-Type: application/json
-User-Agent: DroidPod/0.7.1
+User-Agent: DroidPod/0.7.1-fork.8
 X-DroidPod-Event: agent
 X-DroidPod-Signature: sha256=...  (only when a signing secret is set)
 

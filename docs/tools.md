@@ -30,8 +30,14 @@ Seven tools accept `display`: `phone_get_tree`, `phone_screenshot`, `phone_click
 
 - `display: "background"` is the hidden virtual display (Background screen in DroidPod settings). The app
   runs there while the main screen stays the user's, so agents should prefer it for screen work and use
-  the main screen only when the task must happen there. It opens automatically once it has been set up and
-  tested once in settings; `phone_status.background_display` reports `running`, `display_id`, the package
+  the main screen only when the task must happen there. Agents never open or close it themselves: the
+  opening mode in settings (`phone_status.background_display.bg_mode`) governs its lifecycle —
+  `ondemand` (default) opens on the first background operation, closes by itself after 2 minutes
+  without one (a `bg_task_status` event with an `idle_timeout` detail), and reopens on the next;
+  `resident` stays open and reopens itself after a drop; `off` refuses background operations until
+  the user changes the mode. No settings self-check tap is needed after a restart: the app pushes
+  the start parameters to the server on every start. `phone_status.background_display` also reports
+  `running`, `display_id`, the package
   last started there, `enabled`/`paired`/`shell_status`, and the shell backend: `shell_backend`
   (`shizuku` preferred, `wadb` = wireless-debugging fallback) with `shizuku_state`
   (`not_installed`/`inactive`/`unauthorized`/`ready`).
@@ -42,8 +48,8 @@ Seven tools accept `display`: `phone_get_tree`, `phone_screenshot`, `phone_click
 - If the background display cannot be opened, the call fails with `background_display_unavailable` and
   nothing ran there. The fix is on the phone (Background screen switch on; shell from Shizuku — install
   Shizuku, activate it once through wireless debugging, authorize DroidPod, after which wireless
-  debugging can stay off — or from wireless debugging on and paired as fallback; test button tapped
-  once); agents should ask the user rather than silently taking over the main screen. After a reboot
+  debugging can stay off — or from wireless debugging on and paired as fallback; opening mode not
+  `off`); agents should ask the user rather than silently taking over the main screen. After a reboot
   Shizuku needs one re-activation; `shizuku_state: inactive` says so.
 - `node_id`s and screenshot coordinates belong to the display they came from. A `node_id` is valid only
   for the latest tree **of that display**; an older or cross-display id fails with `stale_node` plus a
@@ -65,7 +71,7 @@ settings; no webhook URL is needed for this tool.
 | `bg_display_recovered` | Shell backend back (Shizuku ready or wireless debugging reconnected); background display reopening | Re-read the background screen before acting (`node_id`s from before are stale) |
 | `bg_display_recovery_failed` | Auto-recovery was refused/timed out, or Shizuku needs re-activation | Ask the user to re-activate Shizuku, or re-enable wireless debugging |
 | `bg_takeover_needed` | Background app shows a login / captcha / payment / password screen | Ask the user to take over; do not enter credentials or solve captchas |
-| `bg_task_status` | Reserved for background task status changes | — |
+| `bg_task_status` | The user stopped the background task from the floating card, or the ondemand display idle-closed (`idle_timeout` detail) | Stopped by user: stop working on it. Idle timeout: nothing to do; the next background operation reopens the display |
 
 `gap: true` means events were missed (log overflow or server restart): resync `user_messages` via
 `phone_status`, then continue from `cursor`. Unread capsule messages also appear in

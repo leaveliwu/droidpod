@@ -136,6 +136,7 @@ final class WadbWatchdog {
         long reenableAt = -1;
         boolean notifiedManual = false;
         boolean grantTriedThisEpisode = false;
+        long lastIdleClosedSeq = -1;
         boolean notifiedShizukuInactive = false;
         int reenableAttempts = 0;
         long lastGrantTryAt = 0;
@@ -173,6 +174,20 @@ final class WadbWatchdog {
                         bg.optBoolean("recovering", false), bgPkg,
                         bg.optString("started_at", ""));
                 maybeScanTakeover(app, bg);
+                // tsfunnel restarted on its own: it lost the start
+                // parameters, so hand them over again (fork.8).
+                BgParams.pushIfNeeded(app, bg);
+                // Ondemand idle close: one bg_task_status event per
+                // close, through the usual event gate, no notification.
+                long idleSeq = bg.optLong("idle_closed_seq", 0L);
+                if (lastIdleClosedSeq >= 0 && idleSeq > lastIdleClosedSeq) {
+                    Webhooks.dispatchAgentEvent(app, "bg_task_status", 0,
+                            bg.optString("idle_closed_package", bgPkg),
+                            "idle_timeout: background display closed after 2 minutes "
+                                    + "without background operations; it reopens "
+                                    + "automatically on the next background operation");
+                }
+                lastIdleClosedSeq = idleSeq;
             }
             long now = System.currentTimeMillis();
 

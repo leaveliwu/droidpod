@@ -51,9 +51,6 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import android.util.DisplayMetrics;
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.InputStream;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.HashSet;
@@ -190,6 +187,8 @@ public class MainActivity extends Activity {
     private Button wadbForgetButton;
     private Button bgTestButton;
     private Button bgStopButton;
+    private final Button[] bgModeButtons = new Button[3];
+    private TextView bgModeDesc;
     private TextView shizukuStatusText;
     private Button shizukuOpenButton;
     private Button shizukuAuthButton;
@@ -1238,6 +1237,10 @@ public class MainActivity extends Activity {
                 + "不占用你正在看的屏幕。shell 通道有两条：优先 Shizuku（推荐，见下），"
                 + "Shizuku 没就绪时自动回退无线调试。shell 权限远超普通应用：能启动应用、"
                 + "注入点击和输入、读取界面。只在你信任已连接的客户端时开启。默认关闭。"
+                + "下面的总开关管 shell 授权（两条通道一起开/关）；「开启模式」管后台屏"
+                + "什么时候开、什么时候关。总开关关着时后台屏一律不可用，模式在开启后生效。"
+                + "不需要点自检才能用：DroidPod 启动时会自动把开启参数交给后台服务，"
+                + "agent 第一次后台操作就能自动开屏（模式为「关闭」时除外）。"
                 + "走无线调试时配对只需一次，「忘记配对」可撤销；配对后 DroidPod 会用 shell "
                 + "给自己授予「修改系统设置」权限（下方权限清单可撤销），无线调试被系统关掉时"
                 + "自动重新打开、重连并恢复后台屏幕，自动恢复失败才会通知你。"
@@ -1246,8 +1249,8 @@ public class MainActivity extends Activity {
         desc.setLineSpacing(dp(2), 1f);
         card.addView(desc, topMargin(4));
 
-        TextView switchDesc = text("默认关闭。这个开关同时控制 Shizuku 与无线调试两条 shell 通道；"
-                + "关掉后后台屏幕不可用。", 12, TEXT_DIM, false);
+        TextView switchDesc = text("默认关闭。这个总开关同时控制 Shizuku 与无线调试两条 shell 通道；"
+                + "关掉后后台屏幕不可用（不管开启模式选哪档），正在运行的后台屏立即关闭。", 12, TEXT_DIM, false);
         switchDesc.setLineSpacing(dp(2), 1f);
         wadbSwitch = new Switch(this);
         int[][] states = {{android.R.attr.state_checked}, {}};
@@ -1259,6 +1262,28 @@ public class MainActivity extends Activity {
             if (!wadbSwitchSyncing) setWadbEnabled(on);
         });
         card.addView(settingRow("启用后台屏幕", switchDesc, wadbSwitch), topMargin(14));
+
+        // Opening mode (fork.8): resident / ondemand (default) / off.
+        card.addView(text("开启模式", 14, TEXT, true), topMargin(14));
+        LinearLayout modeRow = new LinearLayout(this);
+        String[] modeLabels = {"常驻", "需要时启动", "关闭"};
+        String[] modeValues = {Prefs.BG_MODE_RESIDENT, Prefs.BG_MODE_ONDEMAND, Prefs.BG_MODE_OFF};
+        for (int i = 0; i < modeLabels.length; i++) {
+            Button b = button(modeLabels[i], false);
+            b.setContentDescription("开启模式：" + modeLabels[i]);
+            String mode = modeValues[i];
+            b.setOnClickListener(v -> setBgMode(mode));
+            bgModeButtons[i] = b;
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            if (i > 0) lp.leftMargin = dp(8);
+            modeRow.addView(b, lp);
+        }
+        card.addView(modeRow, topMargin(8));
+        bgModeDesc = text("", 12, TEXT_DIM, false);
+        bgModeDesc.setLineSpacing(dp(2), 1f);
+        card.addView(bgModeDesc, topMargin(8));
+        refreshBgModeUi();
 
         wadbStatusText = text("状态：正在查询…", 13, TEXT, true);
         card.addView(wadbStatusText, topMargin(12));
@@ -1337,9 +1362,11 @@ public class MainActivity extends Activity {
         Switch keepActiveSwitch = new Switch(this);
         keepActiveSwitch.setChecked(getSharedPreferences(Prefs.PREFS, MODE_PRIVATE)
                 .getBoolean(Prefs.KEY_BG_KEEP_ACTIVE, true));
-        keepActiveSwitch.setOnCheckedChangeListener((v, on) ->
-                getSharedPreferences(Prefs.PREFS, MODE_PRIVATE).edit()
-                        .putBoolean(Prefs.KEY_BG_KEEP_ACTIVE, on).apply());
+        keepActiveSwitch.setOnCheckedChangeListener((v, on) -> {
+            getSharedPreferences(Prefs.PREFS, MODE_PRIVATE).edit()
+                    .putBoolean(Prefs.KEY_BG_KEEP_ACTIVE, on).apply();
+            BgParams.pushAsync(this);
+        });
         card.addView(settingRow("后台屏保持活跃",
                 text("开：主屏息屏/锁屏时后台屏继续跑。关：后台屏随主屏休眠，"
                         + "可避免干扰哔哩哔哩等后台播放，但息屏时后台任务可能暂停。下次开后台屏生效。",
@@ -1432,6 +1459,14 @@ public class MainActivity extends Activity {
         String status = res.optString("status", "");
         lastWadbStatus = status;
         StringBuilder line = new StringBuilder("状态：").append(wadbStatusLabel(status));
+        line.append(" · 开启模式：").append(bgModeLabel(Prefs.bgMode(this)));
+        JSONObject bgState = res.optJSONObject("bg");
+        if (bgState != null && bgState.optBoolean("running", false)) line.append(" · 后台屏运行中");
+        // tsfunnel restarted or mode drifted: re-push parameters.
+        if (bgState != null && (!bgState.optBoolean("params_ready", false)
+                || !Prefs.bgMode(this).equals(bgState.optString("bg_mode", "")))) {
+            BgParams.pushAsyncThrottled(this);
+        }
         lastShellBackend = res.optString("shell_backend", "");
         if ("shizuku".equals(lastShellBackend)) line.append(" · 当前后端：Shizuku");
         else if ("wadb".equals(lastShellBackend)) line.append(" · 当前后端：无线调试");
@@ -1518,7 +1553,7 @@ public class MainActivity extends Activity {
     private void requestShizukuPermission() {
         if (ShizukuShell.requestPermission(this)) {
             setWadbDetail("已向 Shizuku 请求授权：在弹出的 Shizuku 对话框里允许 DroidPod，"
-                    + "然后回来点「自检后台屏幕」。");
+                    + "之后后台屏自动可用，不用点自检（自检只是可选验证）。");
         } else if (ShizukuState.READY.equals(ShizukuShell.state(this))) {
             setWadbDetail("Shizuku 已授权且就绪，后台屏幕会优先走 Shizuku。");
         } else if (ShizukuState.INACTIVE.equals(ShizukuShell.state(this))) {
@@ -1533,6 +1568,61 @@ public class MainActivity extends Activity {
         pollWadbStatus();
     }
 
+    private static String bgModeLabel(String mode) {
+        if (Prefs.BG_MODE_RESIDENT.equals(mode)) return "常驻";
+        if (Prefs.BG_MODE_OFF.equals(mode)) return "关闭";
+        return "需要时启动";
+    }
+
+    /** Shows the current opening mode (default 需要时启动, upgrades too). */
+    private void refreshBgModeUi() {
+        String mode = Prefs.bgMode(this);
+        String[] values = {Prefs.BG_MODE_RESIDENT, Prefs.BG_MODE_ONDEMAND, Prefs.BG_MODE_OFF};
+        for (int i = 0; i < bgModeButtons.length; i++) {
+            if (bgModeButtons[i] != null) styleButton(bgModeButtons[i], values[i].equals(mode));
+        }
+        if (bgModeDesc == null) return;
+        String detail;
+        if (Prefs.BG_MODE_RESIDENT.equals(mode)) {
+            detail = "常驻保持开启，掉线后自动恢复重开；切到这一档时 shell 就绪就立即开屏，"
+                    + "没就绪则等 shell 回来自动开。悬浮窗/下方按钮手动关闭后，"
+                    + "下一次后台操作或重新切档再开。";
+        } else if (Prefs.BG_MODE_OFF.equals(mode)) {
+            detail = "后台屏不开：agent 的后台操作会被明确拒绝并说明模式已关闭；"
+                    + "正在运行的后台屏已立即关闭。shell 配对和 Shizuku 授权仍可在这里管理。";
+        } else {
+            detail = "agent 第一次后台操作时自动开屏；每次后台操作刷新计时，"
+                    + "2 分钟没有后台操作自动关闭（不发通知），下一次操作自动再开。"
+                    + "悬浮窗停止按钮或下方「关闭后台屏幕」立即关闭。";
+        }
+        setText(bgModeDesc, "当前档位：" + bgModeLabel(mode) + "。" + detail
+                + "总开关关着时本模式不生效。");
+    }
+
+    private void setBgMode(String mode) {
+        if (mode.equals(Prefs.bgMode(this))) {
+            refreshBgModeUi();
+            return;
+        }
+        getSharedPreferences(Prefs.PREFS, MODE_PRIVATE).edit()
+                .putString(Prefs.KEY_BG_MODE, mode).apply();
+        refreshBgModeUi();
+        // Sync to tsfunnel at once: off stops a running display,
+        // resident opens it when shell is ready.
+        BgParams.pushAsync(this);
+        if (Prefs.BG_MODE_OFF.equals(mode)) {
+            setWadbDetail("开启模式已切到「关闭」：后台屏已关，agent 的后台操作会被拒绝，"
+                    + "直到你在这里改回「需要时启动」或「常驻」。");
+        } else if (Prefs.BG_MODE_RESIDENT.equals(mode)) {
+            setWadbDetail("开启模式已切到「常驻」：shell 就绪就立即开屏并保持，掉线自动恢复；"
+                    + "shell 没就绪时等它回来自动开。");
+        } else {
+            setWadbDetail("开启模式已切到「需要时启动」：下一次后台操作自动开屏，"
+                    + "2 分钟没有后台操作自动关闭。");
+        }
+        pollWadbStatus();
+    }
+
     private void setWadbEnabled(boolean on) {
         wadbToggleBusy = true;
         setEnabled(wadbSwitch, false);
@@ -1541,13 +1631,20 @@ public class MainActivity extends Activity {
             wadbToggleBusy = false;
             setEnabled(wadbSwitch, true);
             if (wadbOk(res, err)) {
-                if (on && !ShizukuState.READY.equals(lastShizukuState)) {
-                    WadbDiscovery.start(this);
+                if (on) {
+                    // Hand over jar/metrics/mode so the display can open
+                    // without a self-check; resident opens right away.
+                    BgParams.pushAsync(this);
+                    if (!ShizukuState.READY.equals(lastShizukuState)) {
+                        WadbDiscovery.start(this);
+                    }
                 }
                 applyWadbStatus(res);
                 setWadbDetail(on
                         ? "已开启。Shizuku 就绪就走 Shizuku；否则打开无线调试并完成配对（只需一次）。"
-                        : "已关闭，后台屏幕不可用（Shizuku 通道也一并关）。配对保留，重新开启不用再配对。");
+                                + "不用点自检，agent 后台操作会自动开屏（模式为「关闭」时除外）。"
+                        : "已关闭，后台屏幕不可用（Shizuku 通道也一并关，正在运行的后台屏已停）。"
+                                + "配对和开启模式保留，重新开启不用再配对。");
             } else {
                 wadbSwitchSyncing = true;
                 wadbSwitch.setChecked(!on);
@@ -1672,7 +1769,12 @@ public class MainActivity extends Activity {
     // it to /data/local/tmp over the wadb connection.
     private void testBackgroundScreen() {
         if (!wadbSwitch.isChecked()) {
-            setWadbDetail("先打开上面的开关。Shizuku 就绪走 Shizuku，否则需无线调试已配对连接。");
+            setWadbDetail("先打开上面的总开关。Shizuku 就绪走 Shizuku，否则需无线调试已配对连接。");
+            return;
+        }
+        if (Prefs.BG_MODE_OFF.equals(Prefs.bgMode(this))) {
+            setWadbDetail("开启模式是「关闭」，后台屏不开（含自检）。"
+                    + "先把开启模式改成「需要时启动」或「常驻」再自检。");
             return;
         }
         setEnabled(bgTestButton, false);
@@ -1680,7 +1782,7 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             String jarPath;
             try {
-                jarPath = extractScrcpyJar();
+                jarPath = BgParams.extractJar(this);
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     setEnabled(bgTestButton, true);
@@ -1697,6 +1799,7 @@ public class MainActivity extends Activity {
                         .put("height", dm.heightPixels)
                         .put("dpi", dm.densityDpi)
                         .put("package", "com.miui.calculator")
+                        .put("mode", Prefs.bgMode(this))
                         .put("keep_active", getSharedPreferences(Prefs.PREFS, MODE_PRIVATE)
                                 .getBoolean(Prefs.KEY_BG_KEEP_ACTIVE, true));
             } catch (Exception ignored) {
@@ -1824,19 +1927,6 @@ public class MainActivity extends Activity {
         });
     }
 
-    private String extractScrcpyJar() throws Exception {
-        File out = new File(getFilesDir(), "scrcpy-server-v5.0.1.jar");
-        try (InputStream in = getAssets().open("scrcpy-server-v5.0.1.jar")) {
-            if (out.length() == in.available()) return out.getAbsolutePath();
-        }
-        try (InputStream in = getAssets().open("scrcpy-server-v5.0.1.jar");
-             FileOutputStream fos = new FileOutputStream(out)) {
-            byte[] buf = new byte[64 * 1024];
-            int n;
-            while ((n = in.read(buf)) > 0) fos.write(buf, 0, n);
-        }
-        return out.getAbsolutePath();
-    }
 
     private View buildRestrictedHint() {
         LinearLayout box = new LinearLayout(this);

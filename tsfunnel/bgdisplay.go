@@ -45,14 +45,30 @@ type bgDisplay struct {
 	mu      sync.Mutex
 	sess    *bgSession
 	lastErr string
-	// The last start parameters the app handed over (jar path and main
-	// display metrics), so an MCP tool can reopen the display on its own
-	// after it was closed. Empty until the settings card starts it once.
+	// The start parameters the app pushes on every start and change
+	// (op bg_params: jar path, main display metrics, keep_active,
+	// mode), so an MCP tool can open the display on its own after any
+	// process restart. paramsErr is an app-side failure to produce
+	// them (jar extraction), reported as-is by ensure.
 	jarPath    string
 	keepActive bool
 	width      int
 	height     int
 	dpi        int
+	paramsSeen bool
+	paramsErr  string
+	// mode is the opening mode (bgmode.go); "" means the ondemand
+	// default. lastUsed is the last background operation, for the
+	// ondemand idle close; idleClosedSeq counts idle closes so the
+	// app can report each one as an agent event.
+	mode          string
+	lastUsed      time.Time
+	idleClosedSeq int64
+	idleClosedPkg string
+	// Injectable for tests; zero values mean the real clock and
+	// bgIdleTimeout.
+	nowFn       func() time.Time
+	idleTimeout time.Duration
 	// launchedAt is when an app last landed on the display; reads within
 	// the launch grace window carry _launch_grace to the app.
 	launchedAt time.Time
@@ -108,6 +124,15 @@ type bgVideoPacket struct {
 
 type bgStatus struct {
 	Running bool `json:"running"`
+	// BgMode is the opening mode: resident, ondemand or off.
+	BgMode string `json:"bg_mode"`
+	// ParamsReady: the app has pushed start parameters (jar path and
+	// metrics), so the display can open without a settings self-check.
+	ParamsReady bool `json:"params_ready"`
+	// IdleClosedSeq counts ondemand idle closes; the app watchdog
+	// watches it to emit one bg_task_status event per close.
+	IdleClosedSeq     int64  `json:"idle_closed_seq,omitempty"`
+	IdleClosedPackage string `json:"idle_closed_package,omitempty"`
 	// ShellBackend is "shizuku" or "wadb": which backend opened (or
 	// would reopen) the display.
 	ShellBackend string `json:"shell_backend,omitempty"`
@@ -139,9 +164,14 @@ func (b *bgDisplay) status() bgStatus {
 	lastErr := b.lastErr
 	want, wantPkg := b.want, b.wantPkg
 	backendName := b.backendName
+	mode, paramsReady := b.modeLocked(), b.jarPath != ""
+	idleSeq, idlePkg := b.idleClosedSeq, b.idleClosedPkg
 	b.mu.Unlock()
+	base := bgStatus{BgMode: mode, ParamsReady: paramsReady,
+		IdleClosedSeq: idleSeq, IdleClosedPackage: idlePkg}
 	if s == nil {
-		st := bgStatus{Running: false, ShellBackend: backendName, Error: lastErr}
+		st := base
+		st.ShellBackend, st.Error = backendName, lastErr
 		if want {
 			st.Recovering = true
 			st.Package = wantPkg
@@ -153,8 +183,9 @@ func (b *bgDisplay) status() bgStatus {
 	}
 	select {
 	case <-s.exited:
-		st := bgStatus{Running: false, ShellBackend: backendName, DisplayID: s.displayID, Package: s.pkg,
-			LastLog: s.lastLog(), Error: "scrcpy server exited"}
+		st := base
+		st.ShellBackend, st.DisplayID, st.Package = backendName, s.displayID, s.pkg
+		st.LastLog, st.Error = s.lastLog(), "scrcpy server exited"
 		if want {
 			st.Recovering = true
 			if wantPkg != "" {
@@ -167,16 +198,14 @@ func (b *bgDisplay) status() bgStatus {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return bgStatus{
-		Running:      true,
-		ShellBackend: backendName,
-		DisplayID:    s.displayID,
-		Package:      s.pkg,
-		VideoKB:      s.videoBytes / 1024,
-		Packets:      s.packets,
-		StartedAt:    s.startedAt.Format(time.RFC3339),
-		LastLog:      s.lastLogLocked(),
-	}
+	st := base
+	st.Running = true
+	st.ShellBackend = backendName
+	st.DisplayID, st.Package = s.displayID, s.pkg
+	st.VideoKB, st.Packets = s.videoBytes/1024, s.packets
+	st.StartedAt = s.startedAt.Format(time.RFC3339)
+	st.LastLog = s.lastLogLocked()
+	return st
 }
 
 func (s *bgSession) lastLog() string {
@@ -197,9 +226,17 @@ func (s *bgSession) lastLogLocked() string {
 // stacking a second server.
 func (b *bgDisplay) start(ctx context.Context, m shellBackend, jarPath string, width, height, dpi int, pkg string, keepActive bool) (bgStatus, error) {
 	b.mu.Lock()
+	if b.modeLocked() == bgModeOff {
+		b.mu.Unlock()
+		return b.fail(errBgModeOff)
+	}
 	if jarPath != "" {
 		b.jarPath, b.width, b.height, b.dpi = jarPath, width, height, dpi
 		b.keepActive = keepActive
+		b.paramsErr = ""
+	} else {
+		// Reopen from the remembered parameters (bg_params).
+		jarPath, width, height, dpi = b.jarPath, b.width, b.height, b.dpi
 	}
 	if b.sess != nil {
 		select {
@@ -218,6 +255,7 @@ func (b *bgDisplay) start(ctx context.Context, m shellBackend, jarPath string, w
 				b.launchedAt = time.Now()
 				b.mu.Unlock()
 			}
+			b.touch()
 			return b.status(), nil
 		}
 	}
@@ -314,6 +352,7 @@ func (b *bgDisplay) start(ctx context.Context, m shellBackend, jarPath string, w
 	b.backendName = m.Name()
 	b.lastErr = ""
 	b.want = true
+	b.touchLocked()
 	if pkg != "" {
 		b.wantPkg = pkg
 		b.launchedAt = time.Now()
@@ -331,13 +370,20 @@ func (b *bgDisplay) fail(err error) (bgStatus, error) {
 	return b.status(), err
 }
 
-// ensure returns the running session's status, opening the display first
-// when it is closed and the app has handed over start parameters at least
-// once (the settings card's test button does). pkg, when given, is
-// started on the display either way.
+// ensure returns the running session's status, opening the display
+// first when it is closed, from the parameters the app pushes on
+// every start (bg_params) — no settings self-check is needed. In
+// resident and ondemand mode alike an operation opens it; off mode
+// refuses. pkg, when given, is started on the display either way.
+// Every call is a background operation, so it refreshes the ondemand
+// idle timer.
 func (b *bgDisplay) ensure(ctx context.Context, m shellBackend, pkg string) (bgStatus, error) {
+	if b.Mode() == bgModeOff {
+		return b.status(), errBgModeOff
+	}
+	b.touch()
 	if m == nil {
-		return b.status(), errors.New("background display unavailable: turn on Background screen in DroidPod settings first (Shizuku or wireless debugging provides the shell)")
+		return b.status(), errors.New("background display unavailable: turn on Background screen in DroidPod settings first (Shizuku or wireless debugging provides the shell); also check DroidPod is not paused")
 	}
 	st := b.status()
 	if st.Running {
@@ -349,9 +395,13 @@ func (b *bgDisplay) ensure(ctx context.Context, m shellBackend, pkg string) (bgS
 	b.mu.Lock()
 	jarPath, width, height, dpi := b.jarPath, b.width, b.height, b.dpi
 	keepActive := b.jarPath == "" || b.keepActive
+	paramsErr := b.paramsErr
 	b.mu.Unlock()
 	if jarPath == "" {
-		return st, errors.New("background display is not open yet: open DroidPod settings, turn on Background screen and tap the test button once, then retry")
+		if paramsErr != "" {
+			return st, errors.New("background display start parameters failed in the app: " + paramsErr)
+		}
+		return st, errors.New("background display start parameters not received from the app yet: open DroidPod once (or wait a few seconds after it starts) and retry; no self-check tap is needed")
 	}
 	if !m.Ready() {
 		return st, errors.New("background display shell is not ready: activate Shizuku and authorize DroidPod, or turn on wireless debugging and pair it, in DroidPod settings")
@@ -829,6 +879,7 @@ func (s *bgSession) pasteText(text string, replace, submit bool) error {
 }
 
 func (b *bgDisplay) pasteText(text string, replace, submit bool) error {
+	b.touch()
 	b.mu.Lock()
 	s := b.sess
 	b.mu.Unlock()

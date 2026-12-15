@@ -15,7 +15,7 @@ App 首页「复制给 agent 的提示词」按钮复制的就是这段，`{{MCP
 4. 连上后先调 phone_status，告诉我手机状态和有没有没开的权限。
 
 使用约定：
-- 优先用后台屏：phone_open_app、phone_get_tree、phone_click、phone_type、phone_scroll、phone_screenshot、phone_wait 都传 display:"background"，在隐藏的虚拟屏上操作，不占用我手里的主屏。后台屏打不开时如实告诉我，不要悄悄改用主屏。
+- 优先用后台屏：phone_open_app、phone_get_tree、phone_click、phone_type、phone_scroll、phone_screenshot、phone_wait 都传 display:"background"，在隐藏的虚拟屏上操作，不占用我手里的主屏。后台屏不用你手动开关：默认「需要时启动」，你第一次后台操作自动开，2 分钟没有后台操作自动关、下一次再开；「常驻」保持开启；「关闭」会拒绝后台操作（看 phone_status 的 background_display.bg_mode）。后台屏打不开时如实告诉我，不要悄悄改用主屏。
 - 不要轮询。挂 phone_wait_event 长连接等事件：我在悬浮窗给你发的消息、后台屏掉线/恢复、需要我接管的界面，都会通过它立刻送达。收到 bg_user_message 后处理并调 phone_ack_messages 确认已读，这样悬浮球的未读标记才会消失。超时就用返回的游标重新挂上。
 - 我在手机悬浮窗里能看到后台画面和你的操作步骤，也能点「回到对话」跳回你这里。
 - 操作已在手机端拟人化（落点/时长随机、滑动曲线、动作间随机停顿、限频），你不要再自己加固定节拍的延时。

@@ -255,6 +255,12 @@ func (a *App) controlHandler() http.Handler {
 			return
 		}
 		a.setPaused(*body.Paused)
+		if *body.Paused {
+			// Pause is a full stop in every mode, display included.
+			a.bg.stop()
+		} else if a.bg.resumeResident() {
+			a.startResidentBg()
+		}
 		writeControlJSON(w, http.StatusOK, map[string]any{"ok": true, "paused": a.isPaused()})
 	})
 	mux.HandleFunc("/control/pairing_unlock", func(w http.ResponseWriter, r *http.Request) {
@@ -341,6 +347,9 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 		DPI        int    `json:"dpi"`
 		Package    string `json:"package"`
 		KeepActive *bool  `json:"keep_active"`
+		// bg_params: opening mode and an app-side parameter failure.
+		Mode        string `json:"mode"`
+		ParamsError string `json:"params_error"`
 		// bg_paste_text: text for the focused editor on the bg display.
 		Text   string `json:"text"`
 		Append bool   `json:"append"`
@@ -360,6 +369,9 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 	case "status":
 	case "on":
 		err = a.wadb.SetOn(true)
+		if err == nil && a.bg.resumeResident() {
+			a.startResidentBg()
+		}
 	case "off":
 		a.bg.stop()
 		err = a.wadb.SetOn(false)
@@ -378,9 +390,33 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 		a.bg.stop()
 		err = a.wadb.Forget()
 		a.stopShizukuService(r.Context())
+	case "bg_params":
+		// The app pushes jar path, metrics, keep_active and mode on
+		// every start and change, so ensure never depends on the
+		// settings self-check having run since the last restart.
+		keepActive := body.KeepActive == nil || *body.KeepActive
+		var startNow bool
+		startNow, err = a.bg.setParams(body.JarPath, body.Width, body.Height, body.DPI,
+			keepActive, body.Mode, body.ParamsError)
+		if err == nil && (!a.wadb.On() || a.isPaused()) {
+			a.bg.clearWant()
+			startNow = false
+		}
+		if err == nil && startNow {
+			a.startResidentBg()
+		}
 	case "bg_start":
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 		keepActive := body.KeepActive == nil || *body.KeepActive
+		if body.Mode != "" {
+			// Keep the stored mode in step even if an earlier
+			// bg_params push was missed; off refuses below.
+			if _, err = a.bg.setParams(body.JarPath, body.Width, body.Height, body.DPI,
+				keepActive, body.Mode, ""); err != nil {
+				cancel()
+				break
+			}
+		}
 		// Shizuku when ready, else wireless debugging.
 		_, err = a.bg.start(ctx, a.selectShellBackend(ctx), body.JarPath, body.Width, body.Height, body.DPI, body.Package, keepActive)
 		cancel()

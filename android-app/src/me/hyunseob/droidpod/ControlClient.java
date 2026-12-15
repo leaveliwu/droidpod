@@ -40,6 +40,10 @@ final class ControlClient {
     static void syncControl(Context ctx) {
         try {
             JSONObject st = control("GET", "/control/status", null);
+            // Keep tsfunnel's background-display parameters fresh: it
+            // may have restarted on its own since the last sync, and
+            // the mode/keep_active may have changed (fork.8).
+            BgParams.pushFromSync(ctx);
             boolean want = Prefs.isPaused(ctx);
             if (st.optBoolean("paused", false) != want) {
                 control("POST", "/control/pause", new JSONObject().put("paused", want));

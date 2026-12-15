@@ -12,7 +12,8 @@ package main
 // re-enables wireless debugging itself (WRITE_SECURE_SETTINGS, Mika's
 // approach) only for the fallback path and notifies the person only
 // when that fails; this loop is the Go half: reopen, restore, with
-// backoff so a flapping connection is not hammered.
+// backoff so a flapping connection is not hammered. The same tick
+// drives the ondemand idle close (bgmode.go).
 
 import (
 	"context"
@@ -80,6 +81,12 @@ func (a *App) startBgRecovery() {
 		ticker := time.NewTicker(3 * time.Second)
 		defer ticker.Stop()
 		for now := range ticker.C {
+			// Ondemand lifecycle first: close after the idle window,
+			// and stop wanting a dropped session once it has passed.
+			// The app watchdog turns the counted close into a
+			// bg_task_status event; no notification is posted.
+			a.bg.closeIfIdle()
+			a.bg.expireOndemandWant()
 			if a.wadb == nil {
 				continue
 			}
@@ -115,6 +122,27 @@ func (a *App) startBgRecovery() {
 			case recoveryIdle:
 				backoff.reset()
 			}
+		}
+	}()
+}
+
+// startResidentBg opens the display now when resident mode was just
+// selected (or the feature/pause came back on) and shell is already
+// ready. When shell is not ready it does nothing: want is set, so the
+// recovery supervisor opens it as soon as a backend returns.
+func (a *App) startResidentBg() {
+	go func() {
+		selCtx, selCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		backend := a.selectShellBackend(selCtx)
+		selCancel()
+		if backend == nil || !backend.Ready() {
+			return
+		}
+		_, pkg := a.bg.desired()
+		ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+		defer cancel()
+		if _, err := a.bg.ensure(ctx, backend, pkg); err != nil {
+			log.Printf("[BgDisplay] resident start failed (recovery will retry): %v", err)
 		}
 	}()
 }
