@@ -51,6 +51,14 @@ Seven tools accept `display`: `phone_get_tree`, `phone_screenshot`, `phone_click
   debugging can stay off — or from wireless debugging on and paired as fallback; opening mode not
   `off`); agents should ask the user rather than silently taking over the main screen. After a reboot
   Shizuku needs one re-activation; `shizuku_state: inactive` says so.
+- Main-screen interference guard (fork.10): single-task apps (WeChat is the observed case) have one
+  task that moves between displays. If the user is actively using the same app on the main screen
+  (screen on, unlocked, that app in the foreground), background operations in it — including
+  `phone_open_app`, which would pull the task away from the user — are refused with
+  `app_in_use_on_main`. Wait until the user leaves the app or switch tasks; never fight the user
+  for one app. If the background display or its window disappears mid-work (idle close, drop, task
+  moved), the action aborts with `background_display_gone` instead of landing on whatever window
+  the task migrated to.
 - `node_id`s and screenshot coordinates belong to the display they came from. A `node_id` is valid only
   for the latest tree **of that display**; an older or cross-display id fails with `stale_node` plus a
   fresh tree.

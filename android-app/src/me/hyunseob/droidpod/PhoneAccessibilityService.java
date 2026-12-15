@@ -426,6 +426,73 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
     }
 
+    /**
+     * Main-screen interference guard (fork.10). Single-task apps (WeChat
+     * is the observed case) have one task that Android moves between
+     * displays: the user opening the app on the main screen pulls its
+     * task off the background display, and starting it on the background
+     * display pulls it out of the user's hands. Coordinate gestures stay
+     * on their display, but node actions, focus and the shared clipboard
+     * follow the task, so background work in an app the user is actively
+     * using on the main screen can land in front of them. Refuse instead:
+     * the agent waits or works on something else. Also refuses when the
+     * background display or its windows are gone (idle close, drop), so a
+     * stale display id never degrades into acting on whatever window the
+     * task migrated to. allowEmpty is the launch grace, where the app may
+     * not have landed yet.
+     */
+    public void guardBackgroundUse(int displayId, boolean allowEmpty) throws BridgeException {
+        if (!isBg(displayId)) return;
+        DisplayManager dmgr = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
+        if (dmgr == null || dmgr.getDisplay(displayId) == null) {
+            throw BridgeException.guarded("background_display_gone",
+                    "The background display is gone (closed or dropped); nothing was sent. "
+                            + "Retry the background operation to reopen it, or check Background screen in DroidPod settings.");
+        }
+        List<AccessibilityWindowInfo> bgWindows = windowsSafe(displayId);
+        if (bgWindows.isEmpty() && !allowEmpty) {
+            throw BridgeException.guarded("background_display_gone",
+                    "The background display has no windows (its app moved or it closed); nothing was sent. "
+                            + "Retry the background operation to reopen it.");
+        }
+        if (!isScreenOn() || isLocked()) return;
+        String mainPkg = activeAppPackage(Display.DEFAULT_DISPLAY);
+        if (mainPkg == null || mainPkg.isEmpty()) return;
+        String bgPkg = foregroundPackage(bgWindows, displayId);
+        if (mainPkg.equals(bgPkg)) {
+            throw BridgeException.guarded("app_in_use_on_main",
+                    bgPkg + " is open on the main screen and the user is using it there; "
+                            + "background operations in the same app are refused so the agent never "
+                            + "fights the user for one task. Wait until the user leaves the app, or work on something else.")
+                    .put("package", bgPkg);
+        }
+    }
+
+    /** The active application window's package on a display, no fallbacks. */
+    private String activeAppPackage(int displayId) {
+        for (AccessibilityWindowInfo w : windowsSafe(displayId)) {
+            if (w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION && w.isActive()) {
+                return windowPackage(w);
+            }
+        }
+        return null;
+    }
+
+    /**
+     * A node action follows the node's window wherever its task migrated;
+     * only act when that window is still on the display the call named.
+     */
+    public void guardNodeOnDisplay(AccessibilityNodeInfo node, int displayId) throws BridgeException {
+        if (!isBg(displayId) || node == null) return;
+        int windowId = node.getWindowId();
+        for (AccessibilityWindowInfo w : windowsSafe(displayId)) {
+            if (w.getId() == windowId) return;
+        }
+        throw BridgeException.guarded("background_display_gone",
+                "The target window is no longer on the background display (its task moved, "
+                        + "possibly to the main screen); nothing was sent. Re-read the background screen before retrying.");
+    }
+
     // ---------------------------------------------------------------- windows
 
     private static boolean isOwnOverlay(AccessibilityWindowInfo w) {
@@ -1655,6 +1722,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
         boolean preferGesture = !isBg(displayId)
                 && (isWebContentNode(target) || Humanize.level(this) != Humanize.OFF);
         AccessibilityNodeInfo actionable = actionableAncestor(target, longClick, displayId);
+        guardNodeOnDisplay(actionable != null ? actionable : target, displayId);
         // Either way the input lands on the target's centre; bring the cursor there first.
         // The cursor lives on the main display, so background clicks skip it.
         if (!isBg(displayId)) aimCursorAt(target, false);

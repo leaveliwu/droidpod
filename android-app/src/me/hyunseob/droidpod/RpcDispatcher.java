@@ -493,6 +493,14 @@ final class RpcDispatcher {
         if (readsTree || SCREEN_INPUTS.contains(action)) {
             ax.guardScreen(!readsTree, displayId);
         }
+        // Fork.10 main-screen interference guard: every background screen
+        // action re-validates display ownership and refuses to fight the
+        // user for an app open on the main screen. Launch grace may see
+        // an empty display while the app lands.
+        if (displayId != 0 && (readsTree || SCREEN_INPUTS.contains(action)
+                || "screenshot".equals(action))) {
+            ax.guardBackgroundUse(displayId, p.optBoolean("_launch_grace", false));
+        }
 
         if ("get_tree".equals(action)) {
             return ax.getTree(p);

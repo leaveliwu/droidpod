@@ -58,7 +58,7 @@ nothing while paused):
 ```http
 POST /hook HTTP/1.1
 Content-Type: application/json
-User-Agent: DroidPod/0.7.1-fork.9
+User-Agent: DroidPod/0.7.1-fork.10
 X-DroidPod-Event: agent
 X-DroidPod-Signature: sha256=...  (only when a signing secret is set)
 

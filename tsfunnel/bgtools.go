@@ -30,7 +30,7 @@ var displayTools = map[string]bool{
 var displayProp = map[string]any{
 	"type":        "string",
 	"enum":        []string{"main", "background"},
-"description": "Which display to act on. Prefer \"background\" for agent work: the hidden virtual display (Background screen in DroidPod settings), where the app runs while the main screen stays the user's and is not disturbed. Do not open or close it yourself; just use it. Its opening mode (phone_status.background_display.bg_mode) decides the lifecycle: \"ondemand\" (default) opens on the first background operation and closes by itself after 2 minutes without one, reopening on the next; \"resident\" stays open and reopens itself after a drop; \"off\" refuses background operations until the user changes the mode in settings. If it cannot be opened the call fails with background_display_unavailable (ask the user to check those settings rather than silently switching to main). Default \"main\" is the phone's own screen; use it only when the task must happen there. node_ids and screenshot coordinates belong to the display they came from and do not transfer between displays. Only phone_get_tree, phone_screenshot, phone_click, phone_type, phone_scroll, phone_wait and phone_open_app accept \"background\"; other tools return unsupported_display_action.",
+"description": "Which display to act on. Prefer \"background\" for agent work: the hidden virtual display (Background screen in DroidPod settings), where the app runs while the main screen stays the user's and is not disturbed. Do not open or close it yourself; just use it. Its opening mode (phone_status.background_display.bg_mode) decides the lifecycle: \"ondemand\" (default) opens on the first background operation and closes by itself after 2 minutes without one, reopening on the next; \"resident\" stays open and reopens itself after a drop; \"off\" refuses background operations until the user changes the mode in settings. If it cannot be opened the call fails with background_display_unavailable (ask the user to check those settings rather than silently switching to main). Default \"main\" is the phone's own screen; use it only when the task must happen there. If the user is actively using the same app on the main screen, background operations in it are refused with app_in_use_on_main (single-task apps have one task that moves between displays): wait or switch tasks, never fight the user for the app. node_ids and screenshot coordinates belong to the display they came from and do not transfer between displays. Only phone_get_tree, phone_screenshot, phone_click, phone_type, phone_scroll, phone_wait and phone_open_app accept \"background\"; other tools return unsupported_display_action.",
 }
 
 // prepareDisplay validates and strips the display argument. It reports
@@ -107,6 +107,24 @@ func (a *App) openAppBackground(ctx context.Context, args map[string]any, caller
 	}
 	if err := json.Unmarshal(res, &resolved); err != nil || resolved.Package == "" {
 		return nil, &phoneError{outcomeNotSent, "app_not_found", "could not resolve the app"}
+	}
+	// Main-screen interference guard (fork.10): starting a single-task
+	// app on the background display pulls its task out of the user's
+	// hands when they are using it on the main screen. Refuse before
+	// launching; the phone-side guard covers every later action.
+	if stRes, serr := a.callPhoneRPCWithMeta(ctx, "status", map[string]any{}, caller, 0); serr == nil {
+		var stt struct {
+			Foreground string `json:"foreground_package"`
+			ScreenOn   bool   `json:"screen_on"`
+			Locked     bool   `json:"is_locked"`
+		}
+		if json.Unmarshal(stRes, &stt) == nil && stt.ScreenOn && !stt.Locked &&
+			stt.Foreground == resolved.Package {
+			return nil, &phoneError{outcomeNotSent, "app_in_use_on_main",
+				resolved.Package + " is open on the main screen and the user is using it there; " +
+					"starting it on the background display would pull it away from them. " +
+					"Wait until the user leaves the app, or work on something else."}
+		}
 	}
 	st, perr := a.ensureBackground(ctx, args, resolved.Package)
 	if perr != nil {
