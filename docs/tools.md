@@ -176,7 +176,18 @@ on the background display, so `phone_type` has no node for
    the focused editor on the virtual display, chunk by chunk. Replace
    mode sends Ctrl+A first. `value_matches` is null because the field
    cannot be read back on this path; click the field first so focus is
-   right, and verify with `phone_screenshot`.
+   right, and verify with `phone_screenshot`. Since fork.9 the pacing
+   is loss-averse: chunks are 3-6 grapheme clusters (more for long
+   text, one paste for short text; never split inside a combining
+   sequence, ZWJ emoji, flag or CRLF), the clipboard write and the
+   Ctrl+V are separate steps with a settle between them, and at least
+   240ms passes after each paste before the clipboard is overwritten
+   again — the editor reads the clipboard when it handles Ctrl+V, so
+   overwriting it sooner loses whole chunks. The pasted bytes are
+   exactly the requested text; spacing inserted between Chinese and
+   Latin characters, or fullwidth punctuation shown halfwidth in a
+   sent message, is the app's own rendering/normalisation after the
+   paste, not something this path does.
 
 Why this one: it carries any Unicode (Chinese included), needs no IME
 switch, and never touches the main display's input method. The side

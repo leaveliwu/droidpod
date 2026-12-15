@@ -35,6 +35,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
 )
 
 const scrcpyVersion = "5.0.1"
@@ -783,8 +784,9 @@ func (b *bgDisplay) resetVideo() error {
 // Apps like WeChat expose an empty accessibility tree on the background
 // display, so ACTION_SET_TEXT has no node to write to. The scrcpy control
 // channel can set the device clipboard (as the shell user) and paste it
-// into the focused editor on the virtual display: SET_CLIPBOARD with the
-// paste flag makes the server inject Ctrl+V there. That carries any
+// into the focused editor on the virtual display: SET_CLIPBOARD writes
+// the clipboard and an injected Ctrl+V pastes it there (fork.9 split
+// the two steps for pacing; see pasteText). That carries any
 // Unicode (Chinese included), needs no IME switch, and never touches the
 // main display's input method. The one side effect is the shared device
 // clipboard ends up holding the last pasted chunk.
@@ -793,31 +795,212 @@ const (
 	ctrlInjectKeycode = 0
 	ctrlSetClipboard  = 9
 	keycodeA          = 29
+	keycodeV          = 47
 	keycodeEnter      = 66
 	metaCtrlOn        = 0x1000 // KeyEvent.META_CTRL_ON
 )
 
-// pasteTextChunks splits text into human-sized chunks (1-4 runes) so a
-// paste does not land as one instant block.
-func pasteTextChunks(text string) []string {
+// Paste pacing (fork.9). The clipboard is shared, single-slot state and
+// Ctrl+V is delivered to the app asynchronously: the editor reads the
+// clipboard when it handles the key event, not when we inject it. If the
+// next chunk overwrites the clipboard before that read, the app pastes
+// the newer chunk twice and the older one is lost whole; if the editor
+// is still applying the previous insert (selection/cursor update, text
+// watchers) when the next paste lands, single characters can drop.
+// fork.6 pasted 1-4 runes every 87-198ms with the clipboard write and
+// the Ctrl+V fused into one server-side step, which maximised both
+// races (observed: "hello world" -> "hllo" on the first paste). So:
+// fewer, larger chunks; the clipboard write and the Ctrl+V are separate
+// steps with a settle between them; a hard floor under the gap after
+// each paste before the clipboard may be overwritten again; and extra
+// settling around the first chunk, whose editor path is cold and which
+// may also have to replace a Ctrl+A selection.
+const (
+	pasteSelectSettle    = 300 * time.Millisecond // Ctrl+A -> first clipboard write
+	pasteClipboardSettle = 70 * time.Millisecond  // clipboard write -> Ctrl+V
+	pasteFirstSettle     = 140 * time.Millisecond // same, first chunk
+	pasteChunkFloor      = 240 * time.Millisecond // min gap after a paste
+	pasteFirstExtra      = 180 * time.Millisecond // extra gap after chunk 1
+	pasteSubmitSettle    = 300 * time.Millisecond // last paste -> Enter
+)
+
+// graphemeClusters splits text into user-perceived characters, a subset
+// of UAX #29 covering what a paste boundary must not cut: combining
+// marks (incl. variation selectors and keycaps), emoji skin-tone
+// modifiers, ZWJ sequences, regional-indicator flag pairs, tag
+// characters (subdivision flags), Hangul jamo sequences and CRLF. A
+// boundary inside one of these shows the editor a different character
+// than the final text (a lone combining mark, half a flag), which some
+// editors then normalise or drop instead of recomposing.
+func graphemeClusters(text string) []string {
 	runes := []rune(text)
-	var chunks []string
-	for i := 0; i < len(runes); {
-		n := 1 + int(runes[i])%4
-		if i+n > len(runes) {
-			n = len(runes) - i
+	var clusters []string
+	start := 0
+	riRun := 0 // consecutive regional indicators ending at i-1
+	for i := 1; i < len(runes); i++ {
+		prev, cur := runes[i-1], runes[i]
+		if isRegionalIndicator(prev) {
+			riRun++
+		} else {
+			riRun = 0
 		}
-		chunks = append(chunks, string(runes[i:i+n]))
+		if graphemeBreak(prev, cur, riRun) {
+			clusters = append(clusters, string(runes[start:i]))
+			start = i
+		}
+	}
+	if start < len(runes) {
+		clusters = append(clusters, string(runes[start:]))
+	}
+	return clusters
+}
+
+func isRegionalIndicator(r rune) bool { return r >= 0x1F1E6 && r <= 0x1F1FF }
+
+func graphemeBreak(prev, cur rune, riRun int) bool {
+	switch {
+	case prev == '\r' && cur == '\n':
+		return false
+	case cur == 0x200D || prev == 0x200D: // ZWJ joins both sides
+		return false
+	case cur == 0x200C: // ZWNJ is Extend in GCB
+		return false
+	case unicode.Is(unicode.Mn, cur) || unicode.Is(unicode.Me, cur) ||
+		unicode.Is(unicode.Mc, cur):
+		return false // combining / spacing marks, VS, keycap
+	case cur >= 0x1F3FB && cur <= 0x1F3FF: // emoji skin-tone modifier
+		return false
+	case cur >= 0xE0020 && cur <= 0xE007F: // tag characters
+		return false
+	case isRegionalIndicator(prev) && isRegionalIndicator(cur):
+		return riRun%2 == 0 // flags are RI pairs
+	case hangulNoBreak(prev, cur):
+		return false
+	}
+	return true
+}
+
+// hangulNoBreak implements UAX #29 GB6-GB8 for jamo sequences.
+func hangulNoBreak(prev, cur rune) bool {
+	class := func(r rune) byte {
+		switch {
+		case r >= 0x1100 && r <= 0x115F || r >= 0xA960 && r <= 0xA97C:
+			return 'L'
+		case r >= 0x1160 && r <= 0x11A7 || r >= 0xD7B0 && r <= 0xD7C6:
+			return 'V'
+		case r >= 0x11A8 && r <= 0x11FF || r >= 0xD7FB && r <= 0xD7FF:
+			return 'T'
+		case r >= 0xAC00 && r <= 0xD7A3:
+			if (r-0xAC00)%28 == 0 {
+				return 'A' // LV syllable
+			}
+			return 'B' // LVT syllable
+		}
+		return 0
+	}
+	p, c := class(prev), class(cur)
+	switch p {
+	case 'L':
+		return c == 'L' || c == 'V' || c == 'A' || c == 'B'
+	case 'A', 'V':
+		return c == 'V' || c == 'T'
+	case 'B', 'T':
+		return c == 'T'
+	}
+	return false
+}
+
+// pasteTextChunks splits text into human-sized chunks of whole grapheme
+// clusters so a paste does not land as one instant block, but each
+// chunk is big enough that the number of clipboard overwrites (the
+// loss race above) stays low: 3-6 clusters for short text, growing
+// with length so a long paste does not take minutes. Text no longer
+// than one chunk goes in a single paste, the most reliable case.
+// Boundaries never leave trailing whitespace at a chunk end (editors
+// may trim a pasted trailing space) and never start a chunk with
+// closing punctuation. Chunk sizes are a deterministic hash of the
+// content, so the same text always chunks the same way. The chunks
+// reassemble to the input byte for byte: nothing here inserts spaces
+// between scripts or folds fullwidth punctuation; if the sent message
+// shows those, the app did it after the paste.
+func pasteTextChunks(text string) []string {
+	clusters := graphemeClusters(text)
+	if len(clusters) == 0 {
+		return nil
+	}
+	minSize, maxSize := 3, 6
+	switch {
+	case len(clusters) > 240:
+		minSize, maxSize = 8, 14
+	case len(clusters) > 48:
+		minSize, maxSize = 5, 9
+	}
+	if len(clusters) <= maxSize {
+		return []string{text}
+	}
+	var chunks []string
+	for i := 0; i < len(clusters); {
+		seed := uint32(i+1) * 2654435761
+		for _, r := range clusters[i] {
+			seed = seed*31 + uint32(r)
+		}
+		n := minSize + int(seed>>16)%(maxSize-minSize+1)
+		if i+n > len(clusters) {
+			n = len(clusters) - i
+		}
+		// Never leave a 1-2 cluster tail chunk behind; absorb it.
+		if rem := len(clusters) - (i + n); rem > 0 && rem <= 2 {
+			n += rem
+		}
+		// Keep the boundary clean, extending by a cluster or two.
+		for i+n < len(clusters) && n < maxSize+3 &&
+			(isSpaceCluster(clusters[i+n-1]) || isClosingPunct(clusters[i+n]) ||
+				isOpeningPunct(clusters[i+n-1])) {
+			n++
+		}
+		chunks = append(chunks, strings.Join(clusters[i:i+n], ""))
 		i += n
 	}
 	return chunks
 }
 
-func setClipboardMsg(seq int64, text string) []byte {
+func isSpaceCluster(c string) bool {
+	r := []rune(c)
+	return len(r) == 1 && unicode.IsSpace(r[0])
+}
+
+func isClosingPunct(c string) bool {
+	return len([]rune(c)) == 1 && strings.ContainsRune("，。！？；：、,.!?;:%)）】」』〉》", []rune(c)[0])
+}
+
+func isOpeningPunct(c string) bool {
+	return len([]rune(c)) == 1 && strings.ContainsRune("（【「『〈《([{", []rune(c)[0])
+}
+
+// pasteDelayAfter is the wait after pasting chunk index before the
+// clipboard may be overwritten: a floor plus per-cluster time plus
+// deterministic jitter, with extra room after the first chunk.
+func pasteDelayAfter(chunk string, index int) time.Duration {
+	n := len(graphemeClusters(chunk))
+	seed := uint32(index+1) * 2246822519
+	for _, r := range chunk {
+		seed = seed*33 + uint32(r)
+	}
+	d := pasteChunkFloor + time.Duration(n)*20*time.Millisecond +
+		time.Duration(seed>>16%90)*time.Millisecond
+	if index == 0 {
+		d += pasteFirstExtra
+	}
+	return d
+}
+
+func setClipboardMsg(seq int64, text string, paste bool) []byte {
 	msg := make([]byte, 1+8+1+4+len(text))
 	msg[0] = ctrlSetClipboard
 	binary.BigEndian.PutUint64(msg[1:9], uint64(seq))
-	msg[9] = 1 // paste after setting
+	if paste {
+		msg[9] = 1 // paste after setting
+	}
 	binary.BigEndian.PutUint32(msg[10:14], uint32(len(text)))
 	copy(msg[14:], text)
 	return msg
@@ -847,7 +1030,10 @@ func (s *bgSession) writeControl(msgs ...[]byte) error {
 // display, chunk by chunk with irregular delays. With replace, Ctrl+A
 // first selects the existing content so the paste overwrites it. With
 // submit, Enter is injected afterwards (chat boxes may turn it into a
-// newline; the caller reports that honestly).
+// newline; the caller reports that honestly). The clipboard write and
+// the Ctrl+V are separate steps (the server's fused paste flag fires
+// Ctrl+V immediately, before the clipboard write has necessarily
+// settled through the clipboard service to the focused app).
 func (s *bgSession) pasteText(text string, replace, submit bool) error {
 	if replace {
 		if err := s.writeControl(
@@ -856,18 +1042,30 @@ func (s *bgSession) pasteText(text string, replace, submit bool) error {
 		); err != nil {
 			return err
 		}
-		time.Sleep(120 * time.Millisecond)
+		time.Sleep(pasteSelectSettle)
 	}
-	for i, chunk := range pasteTextChunks(text) {
-		if i > 0 {
-			time.Sleep(time.Duration(50+len(chunk)*37%170) * time.Millisecond)
-		}
-		if err := s.writeControl(setClipboardMsg(int64(i+1), chunk)); err != nil {
+	chunks := pasteTextChunks(text)
+	for i, chunk := range chunks {
+		if err := s.writeControl(setClipboardMsg(int64(i+1), chunk, false)); err != nil {
 			return err
+		}
+		if i == 0 {
+			time.Sleep(pasteFirstSettle)
+		} else {
+			time.Sleep(pasteClipboardSettle)
+		}
+		if err := s.writeControl(
+			injectKeycodeMsg(0, keycodeV, metaCtrlOn),
+			injectKeycodeMsg(1, keycodeV, metaCtrlOn),
+		); err != nil {
+			return err
+		}
+		if i < len(chunks)-1 {
+			time.Sleep(pasteDelayAfter(chunk, i))
 		}
 	}
 	if submit {
-		time.Sleep(150 * time.Millisecond)
+		time.Sleep(pasteSubmitSettle)
 		if err := s.writeControl(
 			injectKeycodeMsg(0, keycodeEnter, 0),
 			injectKeycodeMsg(1, keycodeEnter, 0),
