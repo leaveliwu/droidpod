@@ -381,7 +381,7 @@ final class WadbWatchdog {
         PendingIntent open = PendingIntent.getActivity(app, 31,
                 wirelessDebuggingIntent(),
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        notify(app, "后台屏幕已断开",
+        notify(app, "后台屏幕已断开", 4 * 60 * 60 * 1000L,
                 "无线调试已关闭，自动恢复未成功。点这里打开无线调试，"
                         + "后台屏幕会自己恢复，不用重新配对。", open);
     }
@@ -391,11 +391,11 @@ final class WadbWatchdog {
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         PendingIntent open = PendingIntent.getActivity(app, 32, main,
                 PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
-        notify(app, "后台屏幕已恢复",
+        notify(app, "后台屏幕已恢复", 15 * 60 * 1000L,
                 "无线调试已重新连接，后台屏幕自动重开。", open);
     }
 
-    private static void notify(Context app, String title, String body, PendingIntent open) {
+    private static void notify(Context app, String title, long timeoutMs, String body, PendingIntent open) {
         try {
             NotificationManager nm = (NotificationManager)
                     app.getSystemService(Context.NOTIFICATION_SERVICE);
@@ -409,6 +409,10 @@ final class WadbWatchdog {
                     .setStyle(new Notification.BigTextStyle().bigText(body))
                     .setContentIntent(open)
                     .setAutoCancel(true)
+                    .setOnlyAlertOnce(true)
+                    // Same id for drop/recover: they replace, never stack;
+                    // recovered expires in 15 min, manual-action in 4 h.
+                    .setTimeoutAfter(timeoutMs)
                     .build();
             nm.notify(NOTIF_ID, n);
         } catch (RuntimeException e) {

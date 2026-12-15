@@ -38,7 +38,11 @@ public class BridgeService extends Service {
     public static final String PACKAGE = "me.hyunseob.droidpod";
     /** Restart tsfunnel even when hostname and auth key are unchanged (the UI's explicit restart). */
     public static final String EXTRA_FORCE_RESTART = "force_restart";
-    public static final String CHANNEL_ID = "droidpod_channel";
+    // New channel id on purpose (fork.4): a channel's importance cannot be
+    // lowered after creation, so the old IMPORTANCE_LOW channel is deleted
+    // and replaced by an IMPORTANCE_MIN one.
+    public static final String CHANNEL_ID = "droidpod_running_min";
+    private static final String OLD_CHANNEL_ID = "droidpod_channel";
     public static final String ALERT_CHANNEL_ID = "droidpod_alerts";
     private static final int ALERT_NOTIFICATION_ID = 2;
     static final int LOCAL_RPC_PORT = 18787;
@@ -380,12 +384,18 @@ public class BridgeService extends Service {
         if (Build.VERSION.SDK_INT >= 26) {
             NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
             if (nm == null) return;
+            nm.deleteNotificationChannel(OLD_CHANNEL_ID);
             NotificationChannel ch = new NotificationChannel(
-                    CHANNEL_ID, "DroidPod", NotificationManager.IMPORTANCE_LOW);
+                    CHANNEL_ID, "DroidPod 运行中", NotificationManager.IMPORTANCE_MIN);
+            ch.setDescription("常驻运行提示。已设为最低级别：无声音、无震动、折叠在通知栏底部；"
+                    + "安卓 13 起可直接划掉，不影响后台运行。");
+            ch.setSound(null, null);
+            ch.enableVibration(false);
+            ch.setShowBadge(false);
             nm.createNotificationChannel(ch);
             NotificationChannel alerts = new NotificationChannel(
-                    ALERT_CHANNEL_ID, "DroidPod Alerts", NotificationManager.IMPORTANCE_DEFAULT);
-            alerts.setDescription("Connectivity, battery restriction, and Tailscale key expiry warnings");
+                    ALERT_CHANNEL_ID, "DroidPod 提醒", NotificationManager.IMPORTANCE_DEFAULT);
+            alerts.setDescription("掉线/恢复、电池限制、Tailscale 密钥到期等提醒");
             nm.createNotificationChannel(alerts);
         }
     }
@@ -401,12 +411,33 @@ public class BridgeService extends Service {
         Notification.Builder b = Build.VERSION.SDK_INT >= 26
                 ? new Notification.Builder(this, CHANNEL_ID)
                 : new Notification.Builder(this);
-        return b.setContentTitle("DroidPod")
-                .setContentText(text)
+        boolean paused = PAUSED_STATUS.equals(text);
+        b.setContentTitle(paused ? "DroidPod 已暂停" : "DroidPod 运行中")
+                .setContentText(shortStatus(text))
                 .setSmallIcon(R.drawable.ic_stat_droidpod)
                 .setContentIntent(launchMainIntent(this))
                 .setOngoing(true)
-                .build();
+                .setOnlyAlertOnce(true)
+                .setShowWhen(false)
+                .setPriority(Notification.PRIORITY_MIN)
+                .setVisibility(Notification.VISIBILITY_SECRET);
+        if (Build.VERSION.SDK_INT >= 31) {
+            b.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_DEFERRED);
+        }
+        return b.build();
+    }
+
+    /** One short Chinese line for the resident notification; state keeps the full English status. */
+    private static String shortStatus(String text) {
+        if (text == null || text.isEmpty()) return "后台服务运行中";
+        if (PAUSED_STATUS.equals(text)) return "远程访问已关，恢复后继续";
+        if (text.startsWith("Serving MCP")) return "后台服务运行中，可划掉不影响运行";
+        if (text.contains("Reconnecting") || text.contains("interrupted")) return "连接中断，正在重连";
+        if (text.contains("sign-in") || text.contains("Sign in") || text.contains("key expired")) {
+            return "需要重新登录，点开处理";
+        }
+        if (text.contains("Funnel is not enabled")) return "Funnel 未启用，点开处理";
+        return text.length() > 40 ? text.substring(0, 40) + "…" : text;
     }
 
     /**
@@ -444,6 +475,10 @@ public class BridgeService extends Service {
                     .setSmallIcon(R.drawable.ic_stat_droidpod)
                     .setContentIntent(launchMainIntent(ctx))
                     .setAutoCancel(true)
+                    .setOnlyAlertOnce(true)
+                    // Event alerts replace each other (one id) and expire
+                    // instead of piling up in the shade.
+                    .setTimeoutAfter(6 * 60 * 60 * 1000L)
                     .build();
             nm.notify(ALERT_NOTIFICATION_ID, notification);
         } catch (Exception e) {

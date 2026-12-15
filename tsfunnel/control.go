@@ -337,6 +337,7 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 		Height  int    `json:"height"`
 		DPI     int    `json:"dpi"`
 		Package string `json:"package"`
+		KeepActive *bool `json:"keep_active"`
 		// Floating preview (stage 5).
 		SinceSeq int64 `json:"since_seq"`
 	}
@@ -370,7 +371,8 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 		err = a.wadb.Forget()
 	case "bg_start":
 		ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
-		_, err = a.bg.start(ctx, a.wadb, body.JarPath, body.Width, body.Height, body.DPI, body.Package)
+		keepActive := body.KeepActive == nil || *body.KeepActive
+		_, err = a.bg.start(ctx, a.wadb, body.JarPath, body.Width, body.Height, body.DPI, body.Package, keepActive)
 		cancel()
 	case "bg_stop":
 		a.bg.stop()

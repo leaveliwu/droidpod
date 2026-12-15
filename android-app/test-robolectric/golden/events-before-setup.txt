@@ -3,15 +3,15 @@
   state tsOnline: true -> false
 > tsfunnel says: TS_OFFLINE=needs_login
   state lastStatus: "Starting…" -> "Tailscale sign-in required."
-  status notification: "Tailscale sign-in required."
+  status notification: "需要重新登录，点开处理"
 > tsfunnel says: TS_NEEDS_LOGIN=https://login.tailscale.com/a/1a2b3c4d5e
   state authUrl: "" -> "https://login.tailscale.com/a/1a2b3c4d5e"
   state lastStatus: "Tailscale sign-in required." -> "Tailscale sign-in required. Open DroidPod to reconnect."
-  status notification: "Tailscale sign-in required. Open DroidPod to reconnect."
+  status notification: "需要重新登录，点开处理"
 > tsfunnel says: TS_OFFLINE=key_expired
   state lastStatus: "Tailscale sign-in required. Open DroidPod to reconnect." -> "Tailscale key expired. Sign in again to reconnect."
   state tsKeyExpired: false -> true
-  status notification: "Tailscale key expired. Sign in again to reconnect."
+  status notification: "需要重新登录，点开处理"
   alert notification: "Tailscale key expired" / "Sign in again and disable key expiry in the Tailscale admin console."
 > tsfunnel says: TS_ONLINE
   state authUrl: "https://login.tailscale.com/a/1a2b3c4d5e" -> ""

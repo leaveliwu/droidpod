@@ -49,6 +49,7 @@ type bgDisplay struct {
 	// display metrics), so an MCP tool can reopen the display on its own
 	// after it was closed. Empty until the settings card starts it once.
 	jarPath string
+	keepActive bool
 	width   int
 	height  int
 	dpi     int
@@ -116,6 +117,16 @@ type bgStatus struct {
 	Error      string `json:"error,omitempty"`
 }
 
+// keepActiveOrDefault: true until the settings card says otherwise.
+func (b *bgDisplay) keepActiveOrDefault() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.jarPath == "" {
+		return true
+	}
+	return b.keepActive
+}
+
 func (b *bgDisplay) status() bgStatus {
 	b.mu.Lock()
 	s := b.sess
@@ -176,10 +187,11 @@ func (s *bgSession) lastLogLocked() string {
 // start opens the background display and launches pkg on it. Starting
 // while one is already running returns the running session instead of
 // stacking a second server.
-func (b *bgDisplay) start(ctx context.Context, m *wadb.Manager, jarPath string, width, height, dpi int, pkg string) (bgStatus, error) {
+func (b *bgDisplay) start(ctx context.Context, m *wadb.Manager, jarPath string, width, height, dpi int, pkg string, keepActive bool) (bgStatus, error) {
 	b.mu.Lock()
 	if jarPath != "" {
 		b.jarPath, b.width, b.height, b.dpi = jarPath, width, height, dpi
+		b.keepActive = keepActive
 	}
 	if b.sess != nil {
 		select {
@@ -254,7 +266,7 @@ func (b *bgDisplay) start(ctx context.Context, m *wadb.Manager, jarPath string, 
 		fmt.Sprintf("new_display=%dx%d/%d", width, height, dpi),
 		"vd_system_decorations=false",
 		"display_ime_policy=local",
-		"keep_active=true",
+		fmt.Sprintf("keep_active=%t", keepActive),
 	}
 	s := &bgSession{scid: scid, pkg: pkg, startedAt: time.Now(), exited: make(chan struct{})}
 	cmd := "CLASSPATH=" + runJar + " app_process / com.genymobile.scrcpy.Server " + strings.Join(args, " ")
@@ -320,10 +332,11 @@ func (b *bgDisplay) ensure(ctx context.Context, m *wadb.Manager, pkg string) (bg
 		if pkg == "" || pkg == st.Package {
 			return st, nil
 		}
-		return b.start(ctx, m, "", 0, 0, 0, pkg)
+		return b.start(ctx, m, "", 0, 0, 0, pkg, b.keepActiveOrDefault())
 	}
 	b.mu.Lock()
 	jarPath, width, height, dpi := b.jarPath, b.width, b.height, b.dpi
+	keepActive := b.jarPath == "" || b.keepActive
 	b.mu.Unlock()
 	if jarPath == "" {
 		return st, errors.New("background display is not open yet: open DroidPod settings, turn on Background screen and tap the test button once, then retry")
@@ -331,7 +344,7 @@ func (b *bgDisplay) ensure(ctx context.Context, m *wadb.Manager, pkg string) (bg
 	if !m.State().On {
 		return st, errors.New("background display is off: turn on Background screen in DroidPod settings and make sure wireless debugging is on")
 	}
-	return b.start(ctx, m, jarPath, width, height, dpi, pkg)
+	return b.start(ctx, m, jarPath, width, height, dpi, pkg, keepActive)
 }
 
 // inLaunchGrace reports whether an app landed on the display within the

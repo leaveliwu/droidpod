@@ -2,7 +2,7 @@
   state lastStatus: "Starting…" -> "Missing libtsfunnel.so at /tmp/droidpod-test-native/libtsfunnel.so"
   pref ts_authkey: null -> tskey-auth-example
   pref ts_hostname: null -> pixel
-  status notification: "Missing libtsfunnel.so at /tmp/droidpod-test-native/libtsfunnel.so"
+  status notification: "Missing libtsfunnel.so at /tmp/droidpod-…"
 == the binary is there: the next try, 5 seconds after the last, launches it
   state lastStatus: "Missing libtsfunnel.so at /tmp/droidpod-test-native/libtsfunnel.so" -> "Starting Tailscale as \"pixel\"…"
   status notification: "Starting Tailscale as \"pixel\"…"
@@ -22,18 +22,18 @@
   state funnelReady: false -> true
   state mcpUrl: "" -> "https://pixel.tail1234.ts.net/mcp"
   state lastStatus: "Starting Tailscale as \"pixel\"…" -> "Serving MCP over Tailscale Funnel."
-  status notification: "Serving MCP over Tailscale Funnel."
+  status notification: "后台服务运行中，可划掉不影响运行"
 == the process ends with code 7
   state funnelReady: true -> false
   state lastStatus: "Serving MCP over Tailscale Funnel." -> "Tailscale process stopped (7). Restarting…"
-  status notification: "Tailscale process stopped (7). Restarting…"
+  status notification: "Tailscale process stopped (7). Restartin…"
 == 3 seconds later it is launched again, with what the settings say by then
   state lastStatus: "Tailscale process stopped (7). Restarting…" -> "Starting Tailscale as \"pixel-two\"…"
   pref network_mode: null -> tailnet
   pref paused: null -> true
   pref ts_authkey: tskey-auth-example -> null
   pref ts_hostname: pixel -> pixel-two
-  status notification: "Paused. Remote access is off until you resume."
+  status notification: "远程访问已关，恢复后继续"
   given: TS_HOSTNAME=pixel-two
   given: TS_AUTHKEY is not set
   given: TS_MODE=tailnet

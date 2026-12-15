@@ -6,7 +6,7 @@
 > tsfunnel says: FUNNEL_ERROR=Funnel is not enabled for this tailnet
   state lastStatus: "Joined the tailnet. Opening Funnel…" -> "Funnel is not enabled for this tailnet yet."
   state setupError: "" -> "Funnel is not enabled for this tailnet"
-  status notification: "Funnel is not enabled for this tailnet yet."
+  status notification: "Funnel 未启用，点开处理"
 > tsfunnel says: FUNNEL_HELP_URL=https://login.tailscale.com/f/funnel?node=nABCDEF
   state funnelHelpUrl: "" -> "https://login.tailscale.com/f/funnel?node=nABCDEF"
 > tsfunnel says: FUNNEL_HELP_URL=https://example.com/f/funnel
@@ -21,4 +21,4 @@
 > tsfunnel says: READY Funnel listening on https://pixel.tail1234.ts.net/mcp
   state funnelReady: false -> true
   state lastStatus: "Funnel is not enabled for this tailnet yet." -> "Serving MCP over Tailscale Funnel."
-  status notification: "Serving MCP over Tailscale Funnel."
+  status notification: "后台服务运行中，可划掉不影响运行"

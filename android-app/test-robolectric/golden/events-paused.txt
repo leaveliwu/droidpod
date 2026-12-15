@@ -2,7 +2,7 @@
 > tsfunnel says: MCP_URL=https://pixel.tail1234.ts.net/mcp
   state mcpUrl: "" -> "https://pixel.tail1234.ts.net/mcp"
   state lastStatus: "Starting…" -> "Joined the tailnet. Opening Funnel…"
-  status notification: "Paused. Remote access is off until you resume."
+  status notification: "远程访问已关，恢复后继续"
 > tsfunnel says: READY Funnel listening on https://pixel.tail1234.ts.net/mcp
   state funnelReady: false -> true
   state lastStatus: "Joined the tailnet. Opening Funnel…" -> "Serving MCP over Tailscale Funnel."
@@ -14,4 +14,4 @@
 > tsfunnel says: TS_ONLINE
   state lastStatus: "Tailscale connection interrupted. Reconnecting…" -> "Serving MCP over Tailscale Funnel."
   state tsOnline: false -> true
-  status notification: "Serving MCP over Tailscale Funnel."
+  status notification: "后台服务运行中，可划掉不影响运行"

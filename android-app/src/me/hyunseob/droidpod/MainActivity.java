@@ -812,6 +812,7 @@ public class MainActivity extends Activity {
         container.addView(spikeCard, topMargin(14));
 
         container.addView(buildPermissionsCard(), topMargin(14));
+        container.addView(buildNotificationsCard(), topMargin(14));
         container.addView(buildWadbCard(), topMargin(14));
         container.addView(buildAgentEventsCard(), topMargin(14));
         container.addView(buildHumanizeUnlockCard(), topMargin(14));
@@ -831,6 +832,49 @@ public class MainActivity extends Activity {
     // it is for, and a button that deep-links straight to that switch
     // (package-scoped where Android allows). MIUI sometimes ignores the
     // deep link; then we fall back to App info and show the text path.
+
+
+    // ---- Notifications card (fork.4) --------------------------------------
+    // Shade slimming: our resident notification is IMPORTANCE_MIN and
+    // dismissible; the two system ones cannot be removed from code, so
+    // this card explains the long-press minimize and deep-links settings.
+
+    private LinearLayout buildNotificationsCard() {
+        LinearLayout card = card();
+        card.addView(text("通知栏瘦身", 16, TEXT, true));
+        TextView desc = text("通知栏里常见的三条：\n"
+                + "1.「DroidPod 运行中」是我们的常驻通知，已降到最低级别"
+                + "（无声音、无震动、折叠在底部），安卓 13 起可直接划掉，划掉不影响后台运行。\n"
+                + "2.「已连接到无线调试」是安卓系统的，后台屏靠无线调试，这条代码消不掉。\n"
+                + "3.「DroidPod 正在其他应用的上层显示」是系统的悬浮窗警告，悬浮球开着就有，代码也消不掉。\n"
+                + "后两条只能手动最小化：长按那条通知 → 点「更多设置」或齿轮 → 选「静默/最小化」"
+                + "（MIUI 里也可能叫「不重要通知」），之后它只折叠在通知栏底部，不再占地方。",
+                12, TEXT_DIM, false);
+        desc.setLineSpacing(dp(2), 1f);
+        card.addView(desc, topMargin(4));
+        Button all = button("打开 DroidPod 通知设置", false);
+        all.setOnClickListener(v -> openDeepLink(appNotificationIntent(),
+                "设置 → 应用 → DroidPod → 通知管理"));
+        card.addView(all, topMargin(10));
+        Button resident = button("常驻通知渠道设置（可设为静默）", false);
+        resident.setOnClickListener(v -> openDeepLink(
+                channelNotificationIntent(BridgeService.CHANNEL_ID),
+                "设置 → 应用 → DroidPod → 通知管理 → DroidPod 运行中"));
+        card.addView(resident, topMargin(8));
+        Button alerts = button("提醒通知渠道设置（掉线/恢复）", false);
+        alerts.setOnClickListener(v -> openDeepLink(
+                channelNotificationIntent(BridgeService.ALERT_CHANNEL_ID),
+                "设置 → 应用 → DroidPod → 通知管理 → DroidPod 提醒"));
+        card.addView(alerts, topMargin(8));
+        return card;
+    }
+
+    private Intent channelNotificationIntent(String channelId) {
+        Intent i = new Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS);
+        i.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+        i.putExtra(Settings.EXTRA_CHANNEL_ID, channelId);
+        return i;
+    }
 
     private LinearLayout buildPermissionsCard() {
         LinearLayout card = card();
@@ -1249,6 +1293,21 @@ public class MainActivity extends Activity {
         bgStopButton = button("关闭后台屏幕", false);
         bgStopButton.setOnClickListener(v -> stopBackgroundScreen());
         card.addView(buttonRow(bgTestButton, bgStopButton), topMargin(10));
+        // keep_active toggle (fork.4): an always-active virtual display can
+        // disturb other apps' background playback (Bilibili report). Off =
+        // virtual display sleeps with the main screen; bg apps may pause
+        // while the main screen is off. Applies on next bg start.
+        Switch keepActiveSwitch = new Switch(this);
+        keepActiveSwitch.setChecked(getSharedPreferences(Prefs.PREFS, MODE_PRIVATE)
+                .getBoolean(Prefs.KEY_BG_KEEP_ACTIVE, true));
+        keepActiveSwitch.setOnCheckedChangeListener((v, on) ->
+                getSharedPreferences(Prefs.PREFS, MODE_PRIVATE).edit()
+                        .putBoolean(Prefs.KEY_BG_KEEP_ACTIVE, on).apply());
+        card.addView(settingRow("后台屏保持活跃",
+                text("开：主屏息屏/锁屏时后台屏继续跑。关：后台屏随主屏休眠，"
+                        + "可避免干扰哔哩哔哩等后台播放，但息屏时后台任务可能暂停。下次开后台屏生效。",
+                        12, TEXT_DIM, false),
+                keepActiveSwitch), topMargin(12));
         LinearLayout bubbleRow = new LinearLayout(this);
         bubbleRow.setOrientation(LinearLayout.HORIZONTAL);
         bubbleRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -1530,7 +1589,9 @@ public class MainActivity extends Activity {
                         .put("width", dm.widthPixels)
                         .put("height", dm.heightPixels)
                         .put("dpi", dm.densityDpi)
-                        .put("package", "com.miui.calculator");
+                        .put("package", "com.miui.calculator")
+                        .put("keep_active", getSharedPreferences(Prefs.PREFS, MODE_PRIVATE)
+                                .getBoolean(Prefs.KEY_BG_KEEP_ACTIVE, true));
             } catch (Exception ignored) {
             }
             JSONObject res = null;

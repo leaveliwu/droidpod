@@ -11,7 +11,7 @@
 == pause and resume, the service running
 > pause
   pref paused: false -> true
-  status notification: "Paused. Remote access is off until you resume."
+  status notification: "远程访问已关，恢复后继续"
   sent to tsfunnel: GET /control/status
   sent to tsfunnel: POST /control/pause {"paused":true}
 > pause again

@@ -2655,6 +2655,7 @@ public class PhoneAccessibilityService extends AccessibilityService {
                     .setContentText("连续解锁失败，保存的 PIN 已清除。请在 DroidPod 设置里重新开启自动解锁。")
                     .setSmallIcon(R.drawable.ic_stat_droidpod)
                     .setAutoCancel(true)
+                    .setTimeoutAfter(6 * 60 * 60 * 1000L)
                     .build();
             nm.notify(4242, n);
         } catch (Exception ignored) {

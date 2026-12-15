@@ -54,6 +54,11 @@ final class Prefs {
     public static final String KEY_AUTO_UNLOCK = "auto_unlock";
     public static final String KEY_UNLOCK_PIN_ENC = "unlock_pin_enc";
     public static final String KEY_UNLOCK_FAILURES = "unlock_failures";
+    /** scrcpy keep_active for the background display, on by default. Turning it
+     *  off lets the virtual display sleep with the main screen; offered because
+     *  an always-active second display can disturb other apps' background
+     *  playback (reported with Bilibili). Takes effect on next bg start. */
+    public static final String KEY_BG_KEEP_ACTIVE = "bg_keep_active";
     private static volatile Pattern pairingCodePattern;
     /** The saved webhook URL and signing secret, blanked out of DroidPod's own screen like the code. */
     private static volatile String[] webhookRedactions = new String[0];

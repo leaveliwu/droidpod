@@ -5,12 +5,12 @@
 > tsfunnel says: TS_LOGIN_URL=https://login.tailscale.com/a/1a2b3c4d5e
   state authUrl: "" -> "https://login.tailscale.com/a/1a2b3c4d5e"
   state lastStatus: "Starting…" -> "Sign in to Tailscale to bring this phone online."
-  status notification: "Sign in to Tailscale to bring this phone online."
+  status notification: "需要重新登录，点开处理"
 > tsfunnel says: TS_LOGIN_URL=https://login.tailscale.com/a/1a2b3c4d5e
 > tsfunnel says: TS_NEEDS_LOGIN=https://login.tailscale.com/a/1a2b3c4d5e
   state lastStatus: "Sign in to Tailscale to bring this phone online." -> "Tailscale sign-in required. Open DroidPod to reconnect."
   state tsOnline: true -> false
-  status notification: "Tailscale sign-in required. Open DroidPod to reconnect."
+  status notification: "需要重新登录，点开处理"
 > tsfunnel says: TS_ONLINE
   state authUrl: "https://login.tailscale.com/a/1a2b3c4d5e" -> ""
   state tsOnline: false -> true
@@ -23,12 +23,12 @@
   state lastStatus: "Joined the tailnet. Opening Funnel…" -> "Getting a Let's Encrypt certificate… The first time can take a minute."
   state certProvisioning: false -> true
   state certProvisioningSince: 0 -> now
-  status notification: "Getting a Let's Encrypt certificate… The first time can take a minute."
+  status notification: "Getting a Let's Encrypt certificate… The…"
 > 5 seconds pass
 > tsfunnel says: CERT_PROVISIONING=pixel.tail1234.ts.net
 > tsfunnel says: CERT_ERROR=acme: too many requests
   state lastStatus: "Getting a Let's Encrypt certificate… The first time can take a minute." -> "Certificate request failed, retrying: acme: too many requests"
-  status notification: "Certificate request failed, retrying: acme: too many requests"
+  status notification: "Certificate request failed, retrying: ac…"
 > tsfunnel says: CERT_ERROR=acme: too many requests
 > tsfunnel says: CERT_READY=pixel.tail1234.ts.net
   state certProvisioning: true -> false
@@ -37,5 +37,5 @@
 > tsfunnel says: READY Funnel listening on https://pixel.tail1234.ts.net/mcp
   state funnelReady: false -> true
   state lastStatus: "Certificate request failed, retrying: acme: too many requests" -> "Serving MCP over Tailscale Funnel."
-  status notification: "Serving MCP over Tailscale Funnel."
+  status notification: "后台服务运行中，可划掉不影响运行"
 > tsfunnel says: READY Funnel listening on https://pixel.tail1234.ts.net/mcp

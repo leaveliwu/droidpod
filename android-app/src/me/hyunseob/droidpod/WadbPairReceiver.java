@@ -63,6 +63,7 @@ public class WadbPairReceiver extends BroadcastReceiver {
                 .setContentText(message)
                 .setStyle(new Notification.BigTextStyle().bigText(message))
                 .setAutoCancel(true)
+                .setTimeoutAfter(30 * 60 * 1000L)
                 .build());
     }
 
