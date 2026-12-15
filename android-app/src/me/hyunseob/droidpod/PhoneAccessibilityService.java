@@ -1870,6 +1870,43 @@ public class PhoneAccessibilityService extends AccessibilityService {
         }
     }
 
+    /**
+     * Clipboard-paste fallback for background-display editors with no
+     * accessibility node (WeChat and friends expose an empty tree):
+     * tsfunnel asks the scrcpy server, running as shell, to set the
+     * clipboard and inject Ctrl+V on the virtual display. Any Unicode
+     * works, no IME is switched, and the main display's input method
+     * is untouched. The field content cannot be read back on this
+     * path, so value_matches is null rather than a guess.
+     */
+    private JSONObject pasteViaClipboard(String text, boolean append, boolean submit,
+                                         int displayId, JSONObject p) throws Exception {
+        JSONObject body = new JSONObject()
+                .put("op", "bg_paste_text")
+                .put("text", text == null ? "" : text)
+                .put("append", append)
+                .put("submit", submit);
+        JSONObject res = ControlClient.controlCall("POST", "/control/wadb", body, 30000);
+        if (res == null || !res.optBoolean("ok", false)) {
+            throw BridgeException.notSent("paste_failed",
+                    "Clipboard paste into the background display failed"
+                            + (res == null ? "." : ": " + res.optString("error", "unknown")))
+                    .withScreen();
+        }
+        JSONObject out = new JSONObject();
+        out.put("outcome", BridgeException.SENT);
+        out.put("method", "clipboard_paste");
+        out.put("value_matches", JSONObject.NULL);
+        if (submit) {
+            out.put("submit_sent", true);
+            out.put("submit_method", "enter_key");
+            out.put("submit_note",
+                    "Enter was injected; a multiline chat box may have taken it as a newline.");
+        }
+        finishAction(out, snapshot(displayId), now(), p);
+        return out;
+    }
+
     public JSONObject typeText(JSONObject p) throws Exception {
         String text = p.has("text") && !p.isNull("text") ? p.getString("text") : null;
         boolean submit = p.optBoolean("submit", false);
@@ -1893,6 +1930,12 @@ public class PhoneAccessibilityService extends AccessibilityService {
             // Typing into whichever field happens to come first would put text
             // in the wrong place without anyone noticing.
             target = focusedInput(displayId);
+            if (target == null && isBg(displayId) && (text != null || submit)) {
+                // No node to write to (empty accessibility tree): paste
+                // into whichever editor holds focus on the bg display.
+                // The caller clicks the field first so focus is right.
+                return pasteViaClipboard(text, append, submit, displayId, p);
+            }
             if (target == null) {
                 JSONObject screen = captureScreen(p);
                 JSONArray candidates = new JSONArray();
@@ -1949,6 +1992,9 @@ public class PhoneAccessibilityService extends AccessibilityService {
                 at = now();
                 ok = commitViaIme(target, text, append, displayId);
                 method = "ime_commit";
+            }
+            if (!ok && isBg(displayId)) {
+                return pasteViaClipboard(text, append, submit, displayId, p);
             }
             if (!ok) {
                 throw BridgeException.notSent("set_text_failed",

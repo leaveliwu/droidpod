@@ -48,11 +48,11 @@ type bgDisplay struct {
 	// The last start parameters the app handed over (jar path and main
 	// display metrics), so an MCP tool can reopen the display on its own
 	// after it was closed. Empty until the settings card starts it once.
-	jarPath string
+	jarPath    string
 	keepActive bool
-	width   int
-	height  int
-	dpi     int
+	width      int
+	height     int
+	dpi        int
 	// launchedAt is when an app last landed on the display; reads within
 	// the launch grace window carry _launch_grace to the app.
 	launchedAt time.Time
@@ -715,4 +715,113 @@ func (b *bgDisplay) resetVideo() error {
 		return errors.New("background display is not running")
 	}
 	return s.resetVideo()
+}
+
+// --- Text input without an IME (fork.6) ----------------------------------
+// Apps like WeChat expose an empty accessibility tree on the background
+// display, so ACTION_SET_TEXT has no node to write to. The scrcpy control
+// channel can set the device clipboard (as the shell user) and paste it
+// into the focused editor on the virtual display: SET_CLIPBOARD with the
+// paste flag makes the server inject Ctrl+V there. That carries any
+// Unicode (Chinese included), needs no IME switch, and never touches the
+// main display's input method. The one side effect is the shared device
+// clipboard ends up holding the last pasted chunk.
+
+const (
+	ctrlInjectKeycode = 0
+	ctrlSetClipboard  = 9
+	keycodeA          = 29
+	keycodeEnter      = 66
+	metaCtrlOn        = 0x1000 // KeyEvent.META_CTRL_ON
+)
+
+// pasteTextChunks splits text into human-sized chunks (1-4 runes) so a
+// paste does not land as one instant block.
+func pasteTextChunks(text string) []string {
+	runes := []rune(text)
+	var chunks []string
+	for i := 0; i < len(runes); {
+		n := 1 + int(runes[i])%4
+		if i+n > len(runes) {
+			n = len(runes) - i
+		}
+		chunks = append(chunks, string(runes[i:i+n]))
+		i += n
+	}
+	return chunks
+}
+
+func setClipboardMsg(seq int64, text string) []byte {
+	msg := make([]byte, 1+8+1+4+len(text))
+	msg[0] = ctrlSetClipboard
+	binary.BigEndian.PutUint64(msg[1:9], uint64(seq))
+	msg[9] = 1 // paste after setting
+	binary.BigEndian.PutUint32(msg[10:14], uint32(len(text)))
+	copy(msg[14:], text)
+	return msg
+}
+
+func injectKeycodeMsg(action byte, keycode, meta int32) []byte {
+	msg := make([]byte, 1+1+4+4+4)
+	msg[0] = ctrlInjectKeycode
+	msg[1] = action
+	binary.BigEndian.PutUint32(msg[2:6], uint32(keycode))
+	binary.BigEndian.PutUint32(msg[6:10], 0) // repeat
+	binary.BigEndian.PutUint32(msg[10:14], uint32(meta))
+	return msg
+}
+
+func (s *bgSession) writeControl(msgs ...[]byte) error {
+	_ = s.control.SetWriteDeadline(time.Now().Add(5 * time.Second))
+	for _, m := range msgs {
+		if _, err := s.control.Write(m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pasteText pastes text into the focused editor on the background
+// display, chunk by chunk with irregular delays. With replace, Ctrl+A
+// first selects the existing content so the paste overwrites it. With
+// submit, Enter is injected afterwards (chat boxes may turn it into a
+// newline; the caller reports that honestly).
+func (s *bgSession) pasteText(text string, replace, submit bool) error {
+	if replace {
+		if err := s.writeControl(
+			injectKeycodeMsg(0, keycodeA, metaCtrlOn),
+			injectKeycodeMsg(1, keycodeA, metaCtrlOn),
+		); err != nil {
+			return err
+		}
+		time.Sleep(120 * time.Millisecond)
+	}
+	for i, chunk := range pasteTextChunks(text) {
+		if i > 0 {
+			time.Sleep(time.Duration(50+len(chunk)*37%170) * time.Millisecond)
+		}
+		if err := s.writeControl(setClipboardMsg(int64(i+1), chunk)); err != nil {
+			return err
+		}
+	}
+	if submit {
+		time.Sleep(150 * time.Millisecond)
+		if err := s.writeControl(
+			injectKeycodeMsg(0, keycodeEnter, 0),
+			injectKeycodeMsg(1, keycodeEnter, 0),
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (b *bgDisplay) pasteText(text string, replace, submit bool) error {
+	b.mu.Lock()
+	s := b.sess
+	b.mu.Unlock()
+	if s == nil {
+		return errors.New("background display is not running")
+	}
+	return s.pasteText(text, replace, submit)
 }

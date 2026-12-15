@@ -152,3 +152,39 @@ wiped after three failed unlocks or when the switch is turned off.
 keypad / fills the password field. `auto_unlock_off` means only the user can
 unlock; `unlock_failed` must not be retried in a loop. Treat it as a
 spare-phone feature: a lost phone with auto-unlock on has effectively no lock.
+
+## Text input without an IME (background display)
+
+Some apps (WeChat is the known case) expose an empty accessibility tree
+on the background display, so `phone_type` has no node for
+`ACTION_SET_TEXT`. The fallback chain on the background display is:
+
+1. `ACTION_SET_TEXT` on the focused/`node_id` field (humanized chunks).
+2. Accessibility input-connection commit (main display only in practice).
+3. **Clipboard paste** (`method:"clipboard_paste"`): the scrcpy server,
+   running as shell, sets the device clipboard and injects Ctrl+V into
+   the focused editor on the virtual display, chunk by chunk. Replace
+   mode sends Ctrl+A first. `value_matches` is null because the field
+   cannot be read back on this path; click the field first so focus is
+   right, and verify with `phone_screenshot`.
+
+Why this one: it carries any Unicode (Chinese included), needs no IME
+switch, and never touches the main display's input method. The side
+effect is the shared device clipboard ends up holding the last pasted
+chunk.
+
+Rejected alternatives:
+
+- Shell `input text` / `cmd input`: key-event based, effectively
+  ASCII-only; Chinese does not survive it.
+- An ADB keyboard IME: switching the default IME is global per user,
+  so it hijacks typing on the main screen too.
+- A bundled IME only for the background display: Android 13 selects
+  one IME per user; `display_ime_policy=local` only decides which
+  display the IME window shows on, not which IME is selected. A
+  per-display IME selection is not available to us.
+- scrcpy UHID virtual keyboard: HID keys are ASCII; Chinese would
+  still need clipboard paste, so it adds nothing over step 3.
+- App-side clipboard + accessibility paste action: background apps
+  cannot reliably set the clipboard, and with an empty tree there is
+  no node to paste into. The shell-side scrcpy route avoids both.

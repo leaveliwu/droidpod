@@ -81,6 +81,10 @@ final class OverlayBubble {
     private static boolean running;
     private static long runningSinceMs;
     private static String draft = "";
+    // Remembered expanded-card position (window x/y); -1 = not placed yet.
+    private static int expandedX = -1;
+    private static int expandedY = -1;
+    private static View stopButton;
 
     private OverlayBubble() {
     }
@@ -183,31 +187,108 @@ final class OverlayBubble {
     }
 
     /**
-     * Expanded window params: focusable so the message input can take
-     * the keyboard (Mika only makes the overlay keyboard-capable once
-     * the input is tapped; ours is focusable while expanded but the
-     * keyboard stays hidden until the field is tapped). The capsule
-     * keeps FLAG_NOT_FOCUSABLE and never steals input.
-     *
-     * The window is full-screen with a transparent root around the card:
-     * a tap outside the card collapses it and is consumed there, so it
-     * never falls through as a mis-tap on the app underneath (the
-     * FLAG_NOT_TOUCH_MODAL + ACTION_OUTSIDE route would let that first
-     * tap through). Only while expanded; collapse restores the app.
+     * Expanded window params: an independent card-sized window, NOT a
+     * full-screen modal layer. FLAG_NOT_TOUCH_MODAL lets every touch
+     * outside the card fall through to the app underneath, so the main
+     * screen stays fully usable while the card is expanded; only the
+     * card itself eats touches. Focusable so the message input can
+     * take the keyboard (hidden until tapped); ADJUST_PAN slides the
+     * card up when the keyboard opens instead of resizing it.
      */
-    private static WindowManager.LayoutParams expandedParams() {
+    private static WindowManager.LayoutParams expandedParams(int w, int h, int x, int y) {
         int type = Build.VERSION.SDK_INT >= 26
                 ? WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
                 : WindowManager.LayoutParams.TYPE_PHONE;
         WindowManager.LayoutParams p = new WindowManager.LayoutParams(
-                WindowManager.LayoutParams.MATCH_PARENT,
-                WindowManager.LayoutParams.MATCH_PARENT, type,
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                w, h, type,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT);
         p.gravity = Gravity.TOP | Gravity.START;
-        p.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        p.x = x;
+        p.y = y;
+        p.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN
                 | WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN;
         return p;
+    }
+
+    /** Clamp a card position inside the current screen (any rotation). */
+    private static int[] clampCard(int x, int y, int cardW, int cardH) {
+        android.util.DisplayMetrics dm = app.getResources().getDisplayMetrics();
+        int maxX = Math.max(0, dm.widthPixels - cardW);
+        int maxY = Math.max(0, dm.heightPixels - cardH);
+        return new int[]{Math.max(0, Math.min(x, maxX)), Math.max(0, Math.min(y, maxY))};
+    }
+
+    /**
+     * Mika-style icon button, vector-drawn, no text: SHRINK is two
+     * diagonal arrows pointing into the centre (collapse to the ball);
+     * STOP is a filled square (terminate the background task).
+     */
+    private static final class IconButton extends View {
+        static final int SHRINK = 0;
+        static final int STOP = 1;
+        private final int kind;
+        private final android.graphics.Paint paint =
+                new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+
+        IconButton(Context ctx, int kind) {
+            super(ctx);
+            this.kind = kind;
+            setClickable(true);
+            setBackground(chip(FILL, GLASS_EDGE, 16));
+        }
+
+        @Override
+        protected void onDraw(android.graphics.Canvas c) {
+            super.onDraw(c);
+            float w = getWidth(), h = getHeight();
+            paint.setColor(isEnabled() ? INK : INK3);
+            if (kind == STOP) {
+                float side = Math.min(w, h) * 0.34f;
+                paint.setStyle(android.graphics.Paint.Style.FILL);
+                c.drawRoundRect((w - side) / 2, (h - side) / 2,
+                        (w + side) / 2, (h + side) / 2, dp(2), dp(2), paint);
+                return;
+            }
+            // Shrink: arrows from top-right and bottom-left corners
+            // pointing diagonally inward, Mika expand/shrink glyph.
+            paint.setStyle(android.graphics.Paint.Style.STROKE);
+            paint.setStrokeWidth(dp(2));
+            paint.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            float m = Math.min(w, h) * 0.30f;      // corner inset
+            float tip = Math.min(w, h) * 0.16f;    // arrowhead length
+            // Top-right arrow: shaft from corner toward centre.
+            c.drawLine(w - m, m, w / 2 + tip * 0.4f, h / 2 - tip * 0.4f, paint);
+            c.drawLine(w / 2 + tip * 0.4f, h / 2 - tip * 0.4f,
+                    w / 2 + tip * 0.4f + tip, h / 2 - tip * 0.4f, paint);
+            c.drawLine(w / 2 + tip * 0.4f, h / 2 - tip * 0.4f,
+                    w / 2 + tip * 0.4f, h / 2 - tip * 0.4f - tip, paint);
+            // Bottom-left arrow, mirrored.
+            c.drawLine(m, h - m, w / 2 - tip * 0.4f, h / 2 + tip * 0.4f, paint);
+            c.drawLine(w / 2 - tip * 0.4f, h / 2 + tip * 0.4f,
+                    w / 2 - tip * 0.4f - tip, h / 2 + tip * 0.4f, paint);
+            c.drawLine(w / 2 - tip * 0.4f, h / 2 + tip * 0.4f,
+                    w / 2 - tip * 0.4f, h / 2 + tip * 0.4f + tip, paint);
+        }
+    }
+
+    /** Terminate the background task: stop the display, clear steps,
+     *  tell the agent, back to idle. */
+    private static void stopTask() {
+        String pkg = currentPkg;
+        RpcDispatcher.clearJournal();
+        lastSteps = "";
+        Webhooks.dispatchAgentEvent(app, "bg_task_status", 0, pkg,
+                "stopped_by_user");
+        hideAll();
+        new Thread(() -> {
+            try {
+                ControlClient.controlCall("POST", "/control/wadb",
+                        new JSONObject().put("op", "bg_stop"), 8000);
+            } catch (Exception ignored) {
+            }
+        }, "overlay-stop-task").start();
     }
 
     private static int dp(int v) {
@@ -456,8 +537,15 @@ final class OverlayBubble {
         try {
             if (wm == null) wm = (WindowManager) app.getSystemService(Context.WINDOW_SERVICE);
             android.util.DisplayMetrics dm = app.getResources().getDisplayMetrics();
+            // Adapt to the current screen (rotation/resolution): never
+            // wider than the screen minus margins, height capped at
+            // 58% in portrait and 86% in landscape where height is
+            // scarce, with a floor so the card stays usable.
+            boolean landscape = dm.widthPixels > dm.heightPixels;
             int cardW = Math.min(dp(322), dm.widthPixels - dp(24));
-            int cardH = Math.min(dp(380), (int) (dm.heightPixels * 0.58f));
+            int cardH = Math.min(dp(380),
+                    (int) (dm.heightPixels * (landscape ? 0.86f : 0.58f)));
+            cardH = Math.max(Math.min(dp(300), dm.heightPixels - dp(24)), cardH);
 
             LinearLayout box = new LinearLayout(app);
             box.setOrientation(LinearLayout.VERTICAL);
@@ -492,6 +580,19 @@ final class OverlayBubble {
             expandedDetail.setTextSize(12);
             expandedDetail.setGravity(Gravity.END);
             titleRow.addView(expandedDetail);
+            // Right-top shrink icon (no text): collapse back to the ball.
+            // There is no tap-outside-to-collapse any more; touches
+            // outside the card belong to the app underneath.
+            IconButton shrink = new IconButton(app, IconButton.SHRINK);
+            shrink.setContentDescription("收起");
+            shrink.setOnClickListener(v -> {
+                hideExpanded();
+                showCapsule();
+            });
+            LinearLayout.LayoutParams shrinkLp =
+                    new LinearLayout.LayoutParams(dp(32), dp(32));
+            shrinkLp.leftMargin = dp(8);
+            titleRow.addView(shrink, shrinkLp);
             box.addView(titleRow);
 
             // Middle: preview beside steps.
@@ -552,6 +653,17 @@ final class OverlayBubble {
             LinearLayout.LayoutParams inputRowLp = new LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT, dp(42));
             inputRowLp.topMargin = dp(10);
+            // Stop key beside the input, Mika-style: terminate the
+            // background task. Disabled (dimmed) when nothing runs.
+            stopButton = new IconButton(app, IconButton.STOP);
+            stopButton.setContentDescription("终止任务");
+            stopButton.setEnabled(running || recovering);
+            stopButton.setAlpha(running || recovering ? 1f : 0.35f);
+            stopButton.setOnClickListener(v -> stopTask());
+            LinearLayout.LayoutParams stopLp =
+                    new LinearLayout.LayoutParams(dp(34), dp(34));
+            stopLp.leftMargin = dp(4);
+            inputRow.addView(stopButton, stopLp);
             messageInput = new EditText(app);
             messageInput.setHint("给 agent 发消息…");
             messageInput.setHintTextColor(INK3);
@@ -612,68 +724,38 @@ final class OverlayBubble {
             LinearLayout row = new LinearLayout(app);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setPadding(0, dp(8), 0, 0);
-            Button collapse = smallButton("收起");
-            collapse.setOnClickListener(v -> {
-                hideExpanded();
-                showCapsule();
-            });
-            Button close = smallButton("关闭后台屏");
-            close.setOnClickListener(v -> {
-                hideAll();
-                new Thread(() -> {
-                    try {
-                        ControlClient.controlCall("POST", "/control/wadb",
-                                new JSONObject().put("op", "bg_stop"), 8000);
-                    } catch (Exception ignored) {
-                    }
-                }, "overlay-bg-stop").start();
-            });
             Button back = smallButton("回到对话");
             back.setOnClickListener(v -> backToConversation());
-            row.addView(back, new LinearLayout.LayoutParams(0, dp(32), 1.2f));
-            LinearLayout.LayoutParams collapseLp =
-                    new LinearLayout.LayoutParams(0, dp(32), 1f);
-            collapseLp.leftMargin = dp(6);
-            row.addView(collapse, collapseLp);
-            LinearLayout.LayoutParams closeLp =
-                    new LinearLayout.LayoutParams(0, dp(32), 1.4f);
-            closeLp.leftMargin = dp(6);
-            row.addView(close, closeLp);
+            row.addView(back, new LinearLayout.LayoutParams(0, dp(32), 1f));
             box.addView(row);
 
-            // Transparent full-screen root: tap anywhere outside the card
-            // collapses to the ball (draft kept, keyboard hidden by
-            // hideExpanded) and the tap is consumed, never mis-tapping
-            // the app underneath.
+            // Independent card-sized window: touches outside fall
+            // through to the app underneath (FLAG_NOT_TOUCH_MODAL),
+            // so expanding never blocks the main screen. Drag the
+            // title row to move the card; position is remembered,
+            // clamped to the screen, and snaps to a near edge.
             FrameLayout root = new FrameLayout(app);
             excludeFromAccessibility(root);
-            FrameLayout.LayoutParams cardLp = new FrameLayout.LayoutParams(cardW, cardH,
-                    Gravity.TOP | (capsuleLeft ? Gravity.START : Gravity.END));
-            cardLp.leftMargin = dp(12);
-            cardLp.rightMargin = dp(12);
-            cardLp.topMargin = dp(64);
-            root.addView(box, cardLp);
+            root.addView(box, new FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.MATCH_PARENT));
             expandedRoot = root;
             expandedBox = box;
-            root.setOnTouchListener((v, ev) -> {
-                if (ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
-                    hideExpanded();
-                    showCapsule();
-                }
-                return true;
-            });
-
-            WindowManager.LayoutParams p = expandedParams();
+            int startX = expandedX >= 0 ? expandedX
+                    : (capsuleLeft ? dp(12) : dm.widthPixels - cardW - dp(12));
+            int startY = expandedY >= 0 ? expandedY : dp(64);
+            int[] clamped = clampCard(startX, startY, cardW, cardH);
+            WindowManager.LayoutParams p =
+                    expandedParams(cardW, cardH, clamped[0], clamped[1]);
             expanded = root;
             expandedShown = true;
+            titleRow.setOnTouchListener(new CardDrag(p, cardW, cardH));
             setStatus();
             wm.addView(expanded, p);
-            // Gentle Mika-like entrance: fade + slight grow from the ball side.
+            // Gentle Mika-like entrance: fade + slight grow.
             box.setAlpha(0f);
             box.setScaleX(0.96f);
             box.setScaleY(0.96f);
-            box.setPivotX(capsuleLeft ? 0f : cardW);
-            box.setPivotY(0f);
             box.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(180).start();
             startDecoder();
             startStatusTicker();
@@ -770,11 +852,8 @@ final class OverlayBubble {
         cancelLp.topMargin = dp(8);
         sheet.addView(cancel, cancelLp);
         FrameLayout.LayoutParams sheetLp = new FrameLayout.LayoutParams(
-                expandedBox.getWidth(), FrameLayout.LayoutParams.WRAP_CONTENT,
-                Gravity.TOP | (capsuleLeft ? Gravity.START : Gravity.END));
-        sheetLp.leftMargin = dp(12);
-        sheetLp.rightMargin = dp(12);
-        sheetLp.topMargin = dp(64);
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT, Gravity.TOP);
         agentChooser = sheet;
         expandedRoot.addView(sheet, sheetLp);
     }
@@ -790,6 +869,11 @@ final class OverlayBubble {
     }
 
     private static void setStatus() {
+        if (stopButton != null) {
+            boolean active = running || recovering;
+            stopButton.setEnabled(active);
+            stopButton.setAlpha(active ? 1f : 0.35f);
+        }
         if (expandedStatus != null) expandedStatus.setText(expandedLine());
         if (expandedDetail != null) {
             String detail = detailLine();
@@ -903,6 +987,7 @@ final class OverlayBubble {
             sentHint = null;
             stepsText = null;
             stepsScroll = null;
+            stopButton = null;
         }
     }
 
@@ -1049,6 +1134,67 @@ final class OverlayBubble {
         capsuleTucked = false;
         animateCapsuleX(p, target);
         wakeCapsule();
+    }
+
+    /** Drag the expanded card by its title row; remembers position,
+     *  clamps to screen, snaps to a near edge on release. */
+    private static final class CardDrag implements View.OnTouchListener {
+        private final WindowManager.LayoutParams params;
+        private final int cardW, cardH;
+        private float downX, downY;
+        private int startX, startY;
+
+        CardDrag(WindowManager.LayoutParams params, int cardW, int cardH) {
+            this.params = params;
+            this.cardW = cardW;
+            this.cardH = cardH;
+        }
+
+        @Override
+        public boolean onTouch(View v, MotionEvent ev) {
+            switch (ev.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    downX = ev.getRawX();
+                    downY = ev.getRawY();
+                    startX = params.x;
+                    startY = params.y;
+                    return true;
+                case MotionEvent.ACTION_MOVE: {
+                    int[] c = clampCard(startX + (int) (ev.getRawX() - downX),
+                            startY + (int) (ev.getRawY() - downY), cardW, cardH);
+                    params.x = c[0];
+                    params.y = c[1];
+                    apply();
+                    return true;
+                }
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL: {
+                    // Snap to a near edge (within 24dp) with a 12dp margin.
+                    int screenW = app.getResources().getDisplayMetrics().widthPixels;
+                    if (params.x < dp(24)) params.x = dp(12);
+                    else if (screenW - (params.x + cardW) < dp(24)) {
+                        params.x = screenW - cardW - dp(12);
+                    }
+                    int[] c = clampCard(params.x, params.y, cardW, cardH);
+                    params.x = c[0];
+                    params.y = c[1];
+                    expandedX = params.x;
+                    expandedY = params.y;
+                    apply();
+                    return true;
+                }
+                default:
+                    return false;
+            }
+        }
+
+        private void apply() {
+            if (expanded == null) return;
+            try {
+                wm.updateViewLayout(expanded, params);
+            } catch (RuntimeException ignored) {
+            }
+        }
     }
 
     /** Drag to move (snaps to the nearer edge), tap to expand. */

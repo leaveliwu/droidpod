@@ -191,7 +191,7 @@ func (a *App) controlHandler() http.Handler {
 		var body struct {
 			ClientID string `json:"client_id"`
 		}
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&body); err != nil {
 			writeControlJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "client_id is required"})
 			return
 		}
@@ -338,10 +338,14 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 		DPI     int    `json:"dpi"`
 		Package string `json:"package"`
 		KeepActive *bool `json:"keep_active"`
+		// bg_paste_text: text for the focused editor on the bg display.
+		Text   string `json:"text"`
+		Append bool   `json:"append"`
+		Submit bool   `json:"submit"`
 		// Floating preview (stage 5).
 		SinceSeq int64 `json:"since_seq"`
 	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&body); err != nil {
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 65536)).Decode(&body); err != nil {
 		writeControlJSON(w, http.StatusBadRequest, a.wadbResponse(errors.New("invalid_json"), nil))
 		return
 	}
@@ -392,6 +396,14 @@ func (a *App) handleControlWadb(w http.ResponseWriter, r *http.Request) {
 			"running": running, "packets": pkts}
 	case "clients":
 		clients = a.clients.list()
+	case "bg_paste_text":
+		// Clipboard-paste text input for editors with no accessibility
+		// node (WeChat). Text itself is never logged.
+		if body.Text == "" && !body.Submit {
+			err = errors.New("text is required")
+			break
+		}
+		err = a.bg.pasteText(body.Text, !body.Append, body.Submit)
 	case "bg_reset_video":
 		err = a.bg.resetVideo()
 	case "shell_id":

@@ -205,6 +205,13 @@ final class RpcDispatcher {
         return arr;
     }
 
+    /** Clear the step journal (user terminated the task from the capsule). */
+    static void clearJournal() {
+        synchronized (journal) {
+            journal.clear();
+        }
+    }
+
     /** Latest journal entry as one short line, for the floating capsule; "" when none. */
     static String lastActionLine() {
         synchronized (journal) {
